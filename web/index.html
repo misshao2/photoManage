@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PhotoMoments · 本地照片时刻</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">◈</div>
+      <div><div class="brand-name">PhotoMoments</div><div class="brand-sub">本地照片时刻</div></div>
+    </div>
+    <nav class="nav" id="nav">
+      <button class="nav-item active" data-view="moments"><span class="nav-ico">▦</span><span>时刻</span><em id="cnt-moments"></em></button>
+      <div class="nav-group">内容分类</div>
+      <button class="nav-item" data-view="label:风景"><span class="nav-ico">▣</span><span>风景</span><em id="cnt-风景"></em></button>
+      <button class="nav-item" data-view="label:人像"><span class="nav-ico">◉</span><span>人像</span><em id="cnt-人像"></em></button>
+      <button class="nav-item" data-view="label:截图"><span class="nav-ico">▤</span><span>截图</span><em id="cnt-截图"></em></button>
+      <button class="nav-item" data-view="label:其他"><span class="nav-ico">◇</span><span>其他</span><em id="cnt-其他"></em></button>
+      <div class="nav-group">整理</div>
+      <button class="nav-item" data-view="duplicates"><span class="nav-ico">⧉</span><span>重复组</span><em id="cnt-duplicates"></em></button>
+      <button class="nav-item" data-view="unknown"><span class="nav-ico">◌</span><span>日期未知</span><em id="cnt-unknown"></em></button>
+    </nav>
+    <div class="sidebar-foot">
+      <div class="stat-line" id="statLine">尚未扫描照片</div>
+      <div class="privacy">本地处理 · 照片内容不出本机</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-title">
+        <h1 id="viewTitle">时刻</h1>
+        <span class="subtitle" id="viewSubtitle">按拍摄日期与地点聚合</span>
+      </div>
+      <div class="topbar-actions">
+        <button class="btn btn-primary" id="btnScan">扫描照片</button>
+        <button class="btn btn-accent" id="btnArchive">一键归档</button>
+        <button class="btn btn-ghost" id="btnSettings">设置</button>
+        <button class="btn btn-icon" id="btnTheme" title="切换明暗主题">◐</button>
+      </div>
+    </header>
+
+    <div class="scan-banner hidden" id="scanBanner">
+      <div class="scan-spinner"></div>
+      <div class="scan-text" id="scanText">正在扫描…</div>
+      <div class="scan-bar"><div class="scan-fill" id="scanFill"></div></div>
+    </div>
+
+    <div class="content" id="content"></div>
+  </main>
+</div>
+
+<!-- 设置 -->
+<div class="modal hidden" id="settingsModal">
+  <div class="modal-card modal-wide">
+    <div class="modal-head"><h2>设置</h2><button class="close" data-close="settingsModal">✕</button></div>
+    <div class="modal-body">
+      <div class="field">
+        <label>照片根目录（每行一个，递归扫描）</label>
+        <div class="field-row">
+          <textarea id="cfgRoots" rows="4" placeholder="例如：D:\Photos&#10;E:\手机备份"></textarea>
+          <button class="btn btn-ghost btn-sm" id="btnPickRoot">选择文件夹</button>
+        </div>
+        <small>程序仅读取这些目录下的照片，不会自动移动或删除任何文件。</small>
+      </div>
+      <div class="field">
+        <label>归档根目录</label>
+        <input id="cfgArchiveRoot" placeholder="例如：E:\照片归档（不能位于扫描根目录内）">
+      </div>
+      <div class="field">
+        <label>归档目录模板</label>
+        <select id="cfgTemplate"></select>
+      </div>
+      <div class="field-grid">
+        <div class="field">
+          <label>幻灯片停留（秒）</label>
+          <input id="cfgSeconds" type="number" min="1" max="60">
+        </div>
+        <div class="field">
+          <label>近似重复阈值（0–16，越小越严格）</label>
+          <input id="cfgDhash" type="number" min="0" max="16">
+        </div>
+      </div>
+      <div class="field">
+        <label>地理编码服务（仅发送 GPS 坐标，不上传照片）</label>
+        <div class="field-grid">
+          <select id="cfgGeoProvider"><option value="amap">高德地图</option><option value="tencent">腾讯地图</option></select>
+          <input id="cfgGeoKey" type="password" placeholder="API Key，留空则仅显示坐标">
+        </div>
+        <small>按坐标网格去重缓存；无 Key 时地点显示「坐标已知、地名待配置」，其余功能不受影响。</small>
+      </div>
+      <div class="field">
+        <label>操作历史（可撤销最近一次移动或删除）</label>
+        <div id="opHistory" class="op-history"></div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" data-close="settingsModal">取消</button>
+      <button class="btn btn-primary" id="btnSaveConfig">保存设置</button>
+    </div>
+  </div>
+</div>
+
+<!-- 归档 / 删除确认 -->
+<div class="modal hidden" id="confirmModal">
+  <div class="modal-card modal-wide">
+    <div class="modal-head"><h2 id="confirmTitle">操作预览</h2><button class="close" data-close="confirmModal">✕</button></div>
+    <div class="modal-body">
+      <div class="danger-box" id="confirmWarning"></div>
+      <div class="confirm-meta" id="confirmMeta"></div>
+      <div class="file-list" id="confirmList"></div>
+      <div id="confirmResult" class="confirm-result hidden"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" id="btnCancelConfirm">关闭</button>
+      <button class="btn btn-danger hidden" id="btnExecute">我已核对清单，确认执行</button>
+      <button class="btn btn-primary hidden" id="btnUndo">撤销本次操作</button>
+    </div>
+  </div>
+</div>
+
+<!-- 单张查看与人工校正 -->
+<div class="lightbox hidden" id="lightbox">
+  <div class="lb-top">
+    <div class="lb-actions">
+      <button class="btn btn-ghost btn-sm" id="btnPlayFromLb">▶ 从此张放映</button>
+      <button class="btn btn-ghost btn-sm" id="btnDeleteOne">删除此照片</button>
+      <button class="btn btn-icon" id="btnCloseLb">✕</button>
+    </div>
+  </div>
+  <button class="lb-arrow lb-prev" id="lbPrev">‹</button>
+  <div class="lb-stage"><img id="lbImg" alt=""></div>
+  <button class="lb-arrow lb-next" id="lbNext">›</button>
+  <div class="lb-info">
+    <div class="lb-meta" id="lbMeta"></div>
+    <div class="lb-edit">
+      <select id="edLabel"><option>截图</option><option>人像</option><option>风景</option><option>其他</option></select>
+      <input id="edDate" placeholder="YYYY-MM-DD HH:MM:SS">
+      <input id="edPlace" placeholder="拍摄地点">
+      <button class="btn btn-primary btn-sm" id="btnSaveOverride">保存校正</button>
+    </div>
+    <div class="lb-path" id="lbPath"></div>
+  </div>
+</div>
+
+<!-- 幻灯片 -->
+<div class="slideshow hidden" id="slideshow">
+  <img id="ssImg" alt="">
+  <div class="ss-caption" id="ssCaption"></div>
+  <div class="ss-hint">← / → 切换 · 空格 暂停 · Esc 退出</div>
+</div>
+
+<div class="toast hidden" id="toast"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

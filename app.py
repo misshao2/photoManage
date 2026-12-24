@@ -1,0 +1,204 @@
+"""PhotoMoments 本地 Web 服务：仅监听 127.0.0.1，照片内容不出本机。"""
+from __future__ import annotations
+
+import json
+import mimetypes
+import re
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
+
+from core import classifier, config, db, fileops, moments, scanner
+
+BASE_DIR = Path(__file__).resolve().parent
+WEB_DIR = BASE_DIR / "web"
+UPDATABLE_KEYS = {
+    "scan_roots", "archive_root", "archive_template", "geo_provider",
+    "geo_api_key", "slideshow_seconds", "dhash_threshold", "viewer_theme",
+}
+
+
+class Server(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "PhotoMoments/1.0"
+
+    def log_message(self, fmt, *args):
+        sys.stderr.write("[PhotoMoments] " + (fmt % args) + "\n")
+
+    def _send(self, code: int, body: bytes, content_type: str = "application/json; charset=utf-8",
+              cache: bool = False) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "public, max-age=86400" if cache else "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _json(self, obj, code: int = 200) -> None:
+        self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+
+    def _body(self) -> dict:
+        length = int(self.headers.get("Content-Length") or 0)
+        if not length:
+            return {}
+        try:
+            return json.loads(self.rfile.read(length).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return {}
+
+    def _safe_file(self, root: Path, rel: str) -> Path | None:
+        target = (root / unquote(rel)).resolve()
+        root = root.resolve()
+        if target == root or root in target.parents:
+            return target if target.is_file() else None
+        return None
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        path, qs = u.path, parse_qs(u.query)
+        try:
+            if path in ("/", "/index.html"):
+                f = WEB_DIR / "index.html"
+                return self._send(200, f.read_bytes(), "text/html; charset=utf-8")
+            if path.startswith("/static/"):
+                f = self._safe_file(WEB_DIR, path[len("/static/"):])
+                if not f:
+                    return self._json({"error": "not found"}, 404)
+                ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
+                if ctype.startswith("text/") or "javascript" in ctype:
+                    ctype += "; charset=utf-8"
+                return self._send(200, f.read_bytes(), ctype)
+            if path.startswith("/thumbs/"):
+                f = self._safe_file(config.THUMBS_DIR, path[len("/thumbs/"):])
+                if not f:
+                    return self._json({"error": "not found"}, 404)
+                return self._send(200, f.read_bytes(), "image/jpeg", cache=True)
+            if path == "/media/slide":
+                src = qs.get("path", [""])[0]
+                row = db.get_photo(src)
+                if not row:
+                    return self._json({"error": "not found"}, 404)
+                f = config.thumb_path(row["sha256"], "s")
+                if f.exists():
+                    return self._send(200, f.read_bytes(), "image/jpeg", cache=True)
+                p = Path(src)
+                if p.exists():
+                    return self._send(200, p.read_bytes(), mimetypes.guess_type(p.name)[0] or "image/jpeg")
+                return self._json({"error": "not found"}, 404)
+
+            if path == "/api/bootstrap":
+                cfg = config.load()
+                photos = [db.apply_override(r) for r in db.all_photos()]
+                return self._json({
+                    "config": cfg,
+                    "scan": scanner.status(),
+                    "stats": {
+                        "total": sum(1 for p in photos if not p["missing"]),
+                        "missing": sum(1 for p in photos if p["missing"]),
+                        "with_gps": sum(1 for p in photos if not p["missing"] and p["lat"] is not None),
+                        "labels": {lab: sum(1 for p in photos if not p["missing"] and p["label"] == lab)
+                                   for lab in ("截图", "人像", "风景", "其他")},
+                        "duplicates": sum(1 for p in photos if not p["missing"] and p["dup_role"] == "duplicate"),
+                        "overrides": sum(1 for p in photos if p.get("has_override")),
+                        "unknown": sum(1 for p in photos if not p["missing"] and (not p["taken_at"] or p["time_source"] in ("文件修改时间", "未知"))),
+                        "moments": len(moments.build_moments()),
+                    },
+                    "operations": db.list_operations(limit=15),
+                    "templates": list(config.ARCHIVE_TEMPLATES.keys()),
+                    "haar_available": classifier._get_cascade() is not None,
+                })
+            if path == "/api/config":
+                return self._json(config.load())
+            if path == "/api/scan/status":
+                return self._json(scanner.status())
+            if path == "/api/moments":
+                return self._json({"moments": moments.build_moments()})
+            if path == "/api/photos":
+                photos = [db.apply_override(r) for r in db.all_photos(only_present=True)]
+                label = qs.get("label", [""])[0]
+                if label:
+                    photos = [p for p in photos if p["label"] == label]
+                if qs.get("dup_only", [""])[0] == "1":
+                    photos = [p for p in photos if p["dup_group"]]
+                return self._json({"photos": photos})
+            if path == "/api/operations":
+                return self._json({"operations": db.list_operations()})
+            return self._json({"error": "not found"}, 404)
+        except Exception as exc:
+            return self._json({"error": str(exc)}, 500)
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        path = u.path
+        body = self._body()
+        try:
+            if path == "/api/config":
+                updates = {k: v for k, v in body.items() if k in UPDATABLE_KEYS}
+                if "host" in body or "port" in body:
+                    return self._json({"error": "监听地址与端口不支持运行时修改"}, 400)
+                if "geo_api_key" in updates:
+                    updates["geo_api_key"] = str(updates["geo_api_key"]).strip()
+                if "archive_template" in updates and updates["archive_template"] not in config.ARCHIVE_TEMPLATES:
+                    return self._json({"error": "无效的归档模板"}, 400)
+                for k in ("slideshow_seconds", "dhash_threshold"):
+                    if k in updates:
+                        updates[k] = max(1, min(3600, int(updates[k])))
+                return self._json({"config": config.save(updates)})
+
+            if path == "/api/scan":
+                return self._json(scanner.start_scan(full=bool(body.get("full"))))
+
+            if path == "/api/override":
+                src = body.get("path")
+                if not src or not db.get_photo(src):
+                    return self._json({"error": "照片不在索引中"}, 404)
+                db.set_override(src, body.get("label"), body.get("taken_at"), body.get("place"))
+                return self._json({"ok": True})
+
+            if path == "/api/archive/preview":
+                return self._json(fileops.archive_preview(config.load(), body.get("paths"), body.get("scope")))
+            if path == "/api/archive/execute":
+                return self._json(fileops.execute_archive(body.get("token", ""), body.get("items", [])))
+            if path == "/api/delete/preview":
+                return self._json(fileops.delete_preview(config.load(), body.get("paths") or []))
+            if path == "/api/delete/execute":
+                return self._json(fileops.execute_delete(body.get("token", ""), body.get("items", [])))
+            if path == "/api/operations/undo":
+                return self._json(fileops.undo_operation(int(body.get("id"))))
+            return self._json({"error": "not found"}, 404)
+        except ValueError as exc:
+            return self._json({"error": str(exc)}, 400)
+        except Exception as exc:
+            return self._json({"error": str(exc)}, 500)
+
+
+def main():
+    db.init_db()
+    cfg = config.load()
+    host = cfg.get("host") or "127.0.0.1"
+    if host not in ("127.0.0.1", "localhost"):
+        host = "127.0.0.1"
+    port = int(cfg.get("port") or 8765)
+    srv = Server((host, port), Handler)
+    print(f"[PhotoMoments] 服务已启动：http://{host}:{port}")
+    print("[PhotoMoments] 照片内容仅在本机处理；按 Ctrl+C 退出。")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+
+
+if __name__ == "__main__":
+    main()
