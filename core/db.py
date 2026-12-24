@@ -123,11 +123,20 @@ def get_photo(path: str):
 
 
 def all_photos(only_present: bool = True):
-    sql = "SELECT * FROM photos"
+    from . import config
+    min_bytes = max(0, int(config.load().get("min_file_kb", 200) or 0)) * 1024
+    clauses = []
+    params = []
     if only_present:
-        sql += " WHERE missing=0"
+        clauses.append("missing=0")
+    if min_bytes:
+        clauses.append("size > ?")
+        params.append(min_bytes)
+    sql = "SELECT * FROM photos"
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
     sql += " ORDER BY taken_at DESC, path ASC"
-    return connect().execute(sql).fetchall()
+    return connect().execute(sql, params).fetchall()
 
 
 def apply_override(row: dict | sqlite3.Row) -> dict:

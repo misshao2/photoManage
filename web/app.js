@@ -106,6 +106,8 @@
         else state.selectedDeletes.delete(path);
         const cnt = $('#delSelectedCount');
         if (cnt) cnt.textContent = state.selectedDeletes.size;
+        const stickyCnt = $('#delSelectedCountSticky');
+        if (stickyCnt) stickyCnt.textContent = state.selectedDeletes.size;
       };
     });
   }
@@ -127,12 +129,16 @@
             <h2>${esc(m.title)}</h2>
             <span class="count">${m.count} 张</span>
             <button class="play" data-play-moment="${i}">▶ 放映此刻</button>
+            <button class="btn btn-ghost btn-sm" data-archive-moment="${esc(m.id)}">归档此刻</button>
           </div>
           <div class="chips">${LABELS.filter(l => m.counts[l]).map(l => `<span class="chip">${l} <b>${m.counts[l]}</b></span>`).join('')}</div>
           <div class="grid" data-grid="${i}">${m.photos.map(p => tileHtml(p)).join('')}</div>
         </section>`).join('');
       content.querySelectorAll('[data-play-moment]').forEach(btn => {
         btn.onclick = () => startSlideshow(moments[Number(btn.dataset.playMoment)].photos, 0);
+      });
+      content.querySelectorAll('[data-archive-moment]').forEach(btn => {
+        btn.onclick = () => openArchivePreview({ scope: { moment: btn.dataset.archiveMoment } });
       });
       moments.forEach((m, i) => bindTiles(content.querySelector(`[data-grid="${i}"]`), m.photos));
       return;
@@ -150,21 +156,58 @@
         <div class="toolbar">
           <span class="hint">已选中 <b id="delSelectedCount">0</b> 张副本</span>
           <span class="spacer"></span>
-          <button class="btn btn-danger btn-sm" id="btnDeleteSelected">删除所选副本</button>
+          <button class="btn btn-ghost btn-sm" id="btnSelectAllDups">全选副本</button>
+          <button class="btn btn-ghost btn-sm" id="btnClearDups">取消全选</button>
+          <button class="btn btn-danger btn-sm" id="btnDeleteSelected">删除所选照片</button>
           <button class="btn btn-ghost btn-sm" id="btnPlayAllDups">▶ 放映（每组一张）</button>
         </div>` +
         Object.entries(groups).map(([gid, items], i) => `
           <div class="dup-group">
             <div class="dup-group-head">
-              <h3>${gid.startsWith('E') ? '完全重复' : '近似重复'} · ${gid}</h3>
+              <h3>${gid.startsWith('E') ? '完全重复' : '近似重复'} · 第 ${i + 1} 组</h3>
               <span class="tag">${items.length} 张，默认保留最大原片</span>
+              <button class="btn btn-ghost btn-sm" data-select-group="${i}">全选本组副本</button>
             </div>
             <div class="grid" data-dupgrid="${i}">${items.map(p => tileHtml(p, { selectable: p.dup_role === 'duplicate' })).join('')}</div>
           </div>`).join('');
       Object.values(groups).forEach((items, i) => bindTiles(content.querySelector(`[data-dupgrid="${i}"]`), items));
       $('#btnPlayAllDups').onclick = () => startSlideshow(photos.filter(p => p.dup_role !== 'duplicate'), 0);
+      const syncDupChecks = () => {
+        content.querySelectorAll('input[data-del]').forEach(cb => {
+          cb.checked = state.selectedDeletes.has(cb.dataset.del);
+        });
+        const cnt = $('#delSelectedCount');
+        if (cnt) cnt.textContent = state.selectedDeletes.size;
+        const stickyCnt = $('#delSelectedCountSticky');
+        if (stickyCnt) stickyCnt.textContent = state.selectedDeletes.size;
+      };
+      $('#btnSelectAllDups').onclick = () => {
+        photos.filter(p => p.dup_role === 'duplicate').forEach(p => state.selectedDeletes.add(p.path));
+        syncDupChecks();
+      };
+      $('#btnClearDups').onclick = () => {
+        state.selectedDeletes.clear();
+        syncDupChecks();
+      };
+      content.querySelectorAll('[data-select-group]').forEach(btn => {
+        btn.onclick = () => {
+          const items = Object.values(groups)[Number(btn.dataset.selectGroup)] || [];
+          items.filter(p => p.dup_role === 'duplicate').forEach(p => state.selectedDeletes.add(p.path));
+          syncDupChecks();
+        };
+      });
       $('#btnDeleteSelected').onclick = () => {
-        if (!state.selectedDeletes.size) return toast('请先勾选要删除的重复副本');
+        if (!state.selectedDeletes.size) return toast('请先勾选要删除的照片');
+        openDeletePreview(Array.from(state.selectedDeletes));
+      };
+      syncDupChecks();
+      content.insertAdjacentHTML('beforeend', `
+        <div class="dup-sticky">
+          <span>已选中 <b id="delSelectedCountSticky">${state.selectedDeletes.size}</b> 张</span>
+          <button class="btn btn-danger" id="btnDeleteSelectedSticky">删除所选照片</button>
+        </div>`);
+      $('#btnDeleteSelectedSticky').onclick = () => {
+        if (!state.selectedDeletes.size) return toast('请先勾选要删除的照片');
         openDeletePreview(Array.from(state.selectedDeletes));
       };
       return;
@@ -185,10 +228,13 @@
         <span class="hint">共 <b>${list.length}</b> 张</span>
         <span class="spacer"></span>
         <button class="btn btn-accent btn-sm" id="btnPlayFiltered">▶ 自动放映</button>
+        ${label ? '<button class="btn btn-ghost btn-sm" id="btnArchiveLabel">归档当前分类</button>' : ''}
       </div>
       <div class="grid" id="flatGrid">${list.map(p => tileHtml(p)).join('')}</div>`;
     bindTiles($('#flatGrid'), list);
     $('#btnPlayFiltered').onclick = () => startSlideshow(list, 0);
+    const archiveLabelBtn = $('#btnArchiveLabel');
+    if (archiveLabelBtn) archiveLabelBtn.onclick = () => openArchivePreview({ scope: { label } });
   }
 
   function renderEmpty(content, title = '开始整理你的照片', desc = '') {
@@ -205,6 +251,7 @@
   function openLightbox(list, index) {
     state.lbList = list;
     state.lbIndex = index;
+    $('#lbEdit').classList.add('hidden');
     $('#lightbox').classList.remove('hidden');
     renderLightbox();
   }
@@ -221,7 +268,14 @@
     $('#edLabel').value = LABELS.includes(p.label) ? p.label : '其他';
     $('#edDate').value = p.taken_at || '';
     $('#edPlace').value = p.place || '';
-    $('#lbPath').textContent = p.path;
+    const pathBtn = $('#lbPath');
+    pathBtn.textContent = p.path;
+    pathBtn.title = '打开文件所在位置';
+    pathBtn.onclick = async () => {
+      try {
+        await api('/api/reveal', { method: 'POST', body: { path: p.path } });
+      } catch (err) { toast(err.message, true); }
+    };
   }
 
   /* ---------- 幻灯片 ---------- */
@@ -314,10 +368,20 @@
     } catch (err) { toast(err.message, true); }
   }
 
-  async function openArchivePreview() {
+  async function openArchivePreview(payload = {}) {
+    if (!state.cfg.archive_root) {
+      toast('请先设置归档目录', true);
+      openSettings();
+      $('#cfgArchiveRoot').focus();
+      return;
+    }
+    if (!payload.paths && !payload.scope) {
+      toast('请在某个时刻上点「归档此刻」，或在分类里归档当前分类', true);
+      return;
+    }
     try {
-      const preview = await api('/api/archive/preview', { method: 'POST', body: {} });
-      openConfirm('一键归档预览', preview, 'archive');
+      const preview = await api('/api/archive/preview', { method: 'POST', body: payload });
+      openConfirm('归档预览', preview, 'archive');
     } catch (err) { toast(err.message, true); }
   }
   async function openDeletePreview(paths) {
@@ -334,6 +398,7 @@
     $('#cfgArchiveRoot').value = c.archive_root || '';
     $('#cfgTemplate').innerHTML = (state.templates || []).map(t => `<option ${t === c.archive_template ? 'selected' : ''}>${esc(t)}</option>`).join('');
     $('#cfgSeconds').value = c.slideshow_seconds || 4;
+    $('#cfgMinSize').value = c.min_file_kb ?? 200;
     $('#cfgDhash').value = c.dhash_threshold ?? 5;
     $('#cfgGeoProvider').value = c.geo_provider || 'amap';
     $('#cfgGeoKey').value = c.geo_api_key || '';
@@ -347,6 +412,7 @@
         archive_root: $('#cfgArchiveRoot').value.trim(),
         archive_template: $('#cfgTemplate').value,
         slideshow_seconds: Number($('#cfgSeconds').value) || 4,
+        min_file_kb: Math.max(0, Number($('#cfgMinSize').value) || 0),
         dhash_threshold: Number($('#cfgDhash').value) || 5,
         geo_provider: $('#cfgGeoProvider').value,
         geo_api_key: $('#cfgGeoKey').value.trim(),
@@ -354,8 +420,13 @@
       const res = await api('/api/config', { method: 'POST', body });
       state.cfg = res.config;
       $('#settingsModal').classList.add('hidden');
-      toast('设置已保存，点击「扫描照片」生效');
       await bootstrap();
+      if (body.scan_roots.length) {
+        toast('设置已保存，开始扫描');
+        await startScan(false);
+      } else {
+        toast('设置已保存');
+      }
     } catch (err) { toast(err.message, true); }
   }
 
@@ -390,7 +461,7 @@
   function bindEvents() {
     $$('.nav-item').forEach(b => b.onclick = () => { state.view = b.dataset.view; renderView(); });
     $('#btnScan').onclick = () => startScan(false);
-    $('#btnArchive').onclick = openArchivePreview;
+    $('#btnHistory').onclick = () => { renderOpHistory(); $('#historyModal').classList.remove('hidden'); };
     $('#btnSettings').onclick = openSettings;
     $('#btnTheme').onclick = async () => {
       const theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
@@ -403,7 +474,14 @@
     $('#btnCancelConfirm').onclick = () => $('#confirmModal').classList.add('hidden');
     $('#btnExecute').onclick = executeConfirm;
     $('#btnUndo').onclick = (e) => undoOp(Number(e.target.dataset.opId));
-    $('#btnPickRoot').onclick = () => toast('浏览器安全限制无法读取完整路径，请在资源管理器右键文件夹 →「复制文件地址」后粘贴');
+    $('#btnPickRoot').onclick = async () => {
+      try {
+        const res = await api('/api/pick-folder', { method: 'POST', body: { title: '选择照片文件夹' } });
+        if (!res.path) return;
+        $('#cfgRoots').value = res.path;
+      } catch (err) { toast(err.message, true); }
+    };
+    $('#btnToggleEdit').onclick = () => $('#lbEdit').classList.toggle('hidden');
 
     $('#btnCloseLb').onclick = closeLightbox;
     $('#lbPrev').onclick = () => { state.lbIndex = (state.lbIndex - 1 + state.lbList.length) % state.lbList.length; renderLightbox(); };
@@ -440,7 +518,5 @@
   }
 
   bindEvents();
-  bootstrap().then(() => {
-    if (state.cfg.scan_roots?.length && state.stats.total === 0) startScan(false);
-  }).catch(err => toast(err.message, true));
+  bootstrap().catch(err => toast(err.message, true));
 })();

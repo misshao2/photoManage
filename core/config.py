@@ -39,6 +39,7 @@ DEFAULTS = {
     "host": "127.0.0.1",
     "port": 8765,
     "viewer_theme": "dark",
+    "min_file_kb": 200,
 }
 
 _lock = threading.Lock()

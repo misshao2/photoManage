@@ -82,6 +82,10 @@ def _scan_worker(cfg: dict, full: bool = False) -> None:
             seen_paths.add(path_str)
             try:
                 st = fp.stat()
+                min_bytes = max(0, int(cfg.get("min_file_kb", 200) or 0)) * 1024
+                if min_bytes and st.st_size <= min_bytes:
+                    _set(processed=STATE["processed"] + 1, skipped=STATE["skipped"] + 1)
+                    continue
                 row = db.get_photo(path_str)
                 thumbs_ok = config.thumb_path(row["sha256"], "g").exists() and config.thumb_path(row["sha256"], "s").exists() if row else False
                 if not full and row and row["size"] == st.st_size and abs(row["mtime"] - st.st_mtime) < 1 and thumbs_ok and not row["missing"]:

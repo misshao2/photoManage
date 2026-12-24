@@ -283,3 +283,21 @@ textarea { resize: vertical; }
   border: 1px solid var(--border); box-shadow: var(--shadow); font-size: 13px;
 }
 .toast.err { color: var(--danger); border-color: var(--danger); }
+
+.advanced { margin-top: 8px; }
+.advanced summary { cursor: pointer; margin-bottom: 10px; }
+.lb-info .btn { align-self: flex-start; }
+.dup-sticky {
+  position: sticky; bottom: 0; z-index: 5;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin-top: 16px; padding: 12px 16px;
+  background: var(--bg-elev); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+button.lb-path {
+  display: block; width: 100%; margin-top: 8px; padding: 0;
+  border: 0; background: transparent; text-align: left;
+  font: 10px/1.5 Consolas, monospace; color: #8eb0ff;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
+}
+button.lb-path:hover { text-decoration: underline; }

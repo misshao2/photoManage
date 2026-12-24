@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import mimetypes
+import os
 import re
 import sys
 import threading
@@ -16,13 +18,66 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR / "web"
 UPDATABLE_KEYS = {
     "scan_roots", "archive_root", "archive_template", "geo_provider",
-    "geo_api_key", "slideshow_seconds", "dhash_threshold", "viewer_theme",
+    "geo_api_key", "slideshow_seconds", "dhash_threshold", "viewer_theme", "min_file_kb",
 }
 
 
 class Server(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
+
+
+
+def _pick_folder(title: str) -> str:
+    """Open the native folder dialog. Avoid tkinter: the Python that runs this app may not include it."""
+    if sys.platform == "win32":
+        script = r"""
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.Application]::EnableVisualStyles()
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$owner.ShowInTaskbar = $false
+$dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+$dialog.Description = $env:PHOTOMOMENTS_PICK_TITLE
+$dialog.ShowNewFolderButton = $true
+try { $dialog.UseDescriptionForTitle = $true } catch {}
+$result = $dialog.ShowDialog($owner)
+$owner.Dispose()
+if ($result -eq [System.Windows.Forms.DialogResult]::OK) {
+  $utf8 = New-Object System.Text.UTF8Encoding $false
+  [Console]::OutputEncoding = $utf8
+  [Console]::Out.Write($dialog.SelectedPath)
+}
+"""
+        env = os.environ.copy()
+        env["PHOTOMOMENTS_PICK_TITLE"] = title
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-STA", "-Command", script],
+            capture_output=True, timeout=300, env=env, creationflags=flags,
+        )
+        if proc.returncode != 0:
+            err = (proc.stderr or b"").decode("utf-8", "replace").strip()
+            raise RuntimeError(err or "系统文件夹选择框启动失败")
+        return (proc.stdout or b"").decode("utf-8", "replace").strip().lstrip("\ufeff")
+
+    script = (
+        "import tkinter as tk\n"
+        "from tkinter import filedialog\n"
+        "root = tk.Tk()\n"
+        "root.withdraw()\n"
+        "root.attributes('-topmost', True)\n"
+        "picked = filedialog.askdirectory(title=%r)\n"
+        "root.destroy()\n"
+        "print(picked or '')\n"
+    ) % title
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True, text=True, encoding="utf-8", timeout=300,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError("无法打开文件夹选择框")
+    return (proc.stdout or "").strip()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -153,9 +208,34 @@ class Handler(BaseHTTPRequestHandler):
                 for k in ("slideshow_seconds", "dhash_threshold"):
                     if k in updates:
                         updates[k] = max(1, min(3600, int(updates[k])))
+                if "min_file_kb" in updates:
+                    updates["min_file_kb"] = max(0, min(1024 * 100, int(updates["min_file_kb"])))
                 return self._json({"config": config.save(updates)})
 
+            if path == "/api/pick-folder":
+                title = str(body.get("title") or "选择文件夹")
+                try:
+                    picked = _pick_folder(title)
+                except Exception as exc:
+                    return self._json({"error": f"无法打开文件夹选择框：{exc}"}, 500)
+                return self._json({"path": picked})
+
+            if path == "/api/reveal":
+                src = body.get("path")
+                row = db.get_photo(src) if src else None
+                if not row:
+                    return self._json({"error": "照片不在索引中"}, 404)
+                target = Path(src)
+                if not target.exists():
+                    return self._json({"error": "原文件已不存在"}, 404)
+                if sys.platform == "win32":
+                    subprocess.Popen(["explorer", "/select,", str(target)])
+                else:
+                    subprocess.Popen(["xdg-open", str(target.parent)])
+                return self._json({"ok": True})
+
             if path == "/api/scan":
+
                 return self._json(scanner.start_scan(full=bool(body.get("full"))))
 
             if path == "/api/override":
