@@ -135,6 +135,13 @@ def _select_photos(cfg: dict, paths: list[str] | None, scope: dict | None) -> li
         wanted = {str(Path(p).resolve()).lower() for p in paths}
         rows = [r for r in rows if r["path"].lower() in wanted]
     elif scope:
+        if scope.get("folder"):
+            folder = str(scope.get("folder") or "")
+            root_key = str(Path(folder).resolve()).lower().rstrip("\\/")
+            def _in_folder(path: str) -> bool:
+                p = str(Path(path).resolve()).lower()
+                return p == root_key or p.startswith(root_key + "\\") or p.startswith(root_key + "/")
+            rows = [r for r in rows if _in_folder(r["path"])]
         if scope.get("label"):
             rows = [r for r in rows if r.get("label") == scope["label"]]
         if scope.get("moment"):

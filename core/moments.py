@@ -18,8 +18,9 @@ def place_key_of(p: dict) -> str:
     return "地点未知"
 
 
-def build_moments() -> list[dict]:
-    photos = [db.apply_override(r) for r in db.all_photos(only_present=True)]
+def build_moments(photos: list[dict] | None = None) -> list[dict]:
+    if photos is None:
+        photos = [db.apply_override(r) for r in db.all_photos(only_present=True)]
     by_key = defaultdict(list)
     for p in photos:
         d = (p.get("taken_at") or "")[:10]

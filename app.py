@@ -18,7 +18,7 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR / "web"
 UPDATABLE_KEYS = {
     "scan_roots", "archive_root", "archive_template", "geo_provider",
-    "geo_api_key", "slideshow_seconds", "dhash_threshold", "viewer_theme", "min_file_kb",
+    "geo_api_key", "slideshow_seconds", "dhash_threshold", "viewer_theme", "min_file_kb", "show_undo_dialog",
 }
 
 
@@ -79,6 +79,57 @@ if ($result -eq [System.Windows.Forms.DialogResult]::OK) {
         raise RuntimeError("无法打开文件夹选择框")
     return (proc.stdout or "").strip()
 
+
+
+def _folder_key(path: str) -> str:
+    return str(Path(path).resolve()).lower().rstrip("\\/")
+
+
+def photo_in_folder(path: str, folder: str) -> bool:
+    if not folder:
+        return True
+    p = str(Path(path).resolve()).lower()
+    r = _folder_key(folder)
+    return p == r or p.startswith(r + "\\") or p.startswith(r + "/")
+
+
+def filter_folder(photos: list[dict], folder: str) -> list[dict]:
+    folder = (folder or "").strip()
+    if not folder:
+        return photos
+    return [p for p in photos if photo_in_folder(p["path"], folder)]
+
+
+def folder_options(photos: list[dict]) -> list[dict]:
+    counts: dict[str, int] = {}
+    for photo in photos:
+        parts = Path(photo["path"]).parts
+        if not parts:
+            continue
+        drive = parts[0]
+        if not drive.endswith(("\\", "/")):
+            drive += "\\"
+        counts[drive] = counts.get(drive, 0) + 1
+        if len(parts) >= 3:
+            child = str(Path(drive) / parts[1])
+            counts[child] = counts.get(child, 0) + 1
+    items = [{"path": key, "count": value} for key, value in counts.items()]
+    items.sort(key=lambda item: item["path"].lower())
+    return items
+
+
+def photo_stats(photos: list[dict]) -> dict:
+    present = [p for p in photos if not p.get("missing")]
+    return {
+        "total": len(present),
+        "missing": sum(1 for p in photos if p.get("missing")),
+        "with_gps": sum(1 for p in present if p.get("lat") is not None),
+        "labels": {lab: sum(1 for p in present if p.get("label") == lab) for lab in ("截图", "人像", "风景", "其他")},
+        "duplicates": sum(1 for p in present if p.get("dup_role") == "duplicate"),
+        "overrides": sum(1 for p in present if p.get("has_override")),
+        "unknown": sum(1 for p in present if not p.get("taken_at") or p.get("time_source") in ("文件修改时间", "未知")),
+        "moments": len(moments.build_moments(present)),
+    }
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "PhotoMoments/1.0"
@@ -153,21 +204,15 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/bootstrap":
                 cfg = config.load()
-                photos = [db.apply_override(r) for r in db.all_photos()]
+                all_present = [db.apply_override(r) for r in db.all_photos()]
+                folder = qs.get("folder", [""])[0]
+                photos = filter_folder(all_present, folder)
                 return self._json({
                     "config": cfg,
                     "scan": scanner.status(),
-                    "stats": {
-                        "total": sum(1 for p in photos if not p["missing"]),
-                        "missing": sum(1 for p in photos if p["missing"]),
-                        "with_gps": sum(1 for p in photos if not p["missing"] and p["lat"] is not None),
-                        "labels": {lab: sum(1 for p in photos if not p["missing"] and p["label"] == lab)
-                                   for lab in ("截图", "人像", "风景", "其他")},
-                        "duplicates": sum(1 for p in photos if not p["missing"] and p["dup_role"] == "duplicate"),
-                        "overrides": sum(1 for p in photos if p.get("has_override")),
-                        "unknown": sum(1 for p in photos if not p["missing"] and (not p["taken_at"] or p["time_source"] in ("文件修改时间", "未知"))),
-                        "moments": len(moments.build_moments()),
-                    },
+                    "folders": folder_options(all_present),
+                    "folder": folder,
+                    "stats": photo_stats(photos),
                     "operations": db.list_operations(limit=15),
                     "templates": list(config.ARCHIVE_TEMPLATES.keys()),
                     "haar_available": classifier._get_cascade() is not None,
@@ -177,9 +222,12 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/scan/status":
                 return self._json(scanner.status())
             if path == "/api/moments":
-                return self._json({"moments": moments.build_moments()})
+                photos = [db.apply_override(r) for r in db.all_photos(only_present=True)]
+                photos = filter_folder(photos, qs.get("folder", [""])[0])
+                return self._json({"moments": moments.build_moments(photos)})
             if path == "/api/photos":
                 photos = [db.apply_override(r) for r in db.all_photos(only_present=True)]
+                photos = filter_folder(photos, qs.get("folder", [""])[0])
                 label = qs.get("label", [""])[0]
                 if label:
                     photos = [p for p in photos if p["label"] == label]
@@ -210,6 +258,8 @@ class Handler(BaseHTTPRequestHandler):
                         updates[k] = max(1, min(3600, int(updates[k])))
                 if "min_file_kb" in updates:
                     updates["min_file_kb"] = max(0, min(1024 * 100, int(updates["min_file_kb"])))
+                if "show_undo_dialog" in updates:
+                    updates["show_undo_dialog"] = bool(updates["show_undo_dialog"])
                 return self._json({"config": config.save(updates)})
 
             if path == "/api/pick-folder":

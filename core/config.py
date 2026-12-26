@@ -40,6 +40,7 @@ DEFAULTS = {
     "port": 8765,
     "viewer_theme": "dark",
     "min_file_kb": 200,
+    "show_undo_dialog": False,
 }
 
 _lock = threading.Lock()

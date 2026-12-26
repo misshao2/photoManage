@@ -9,8 +9,30 @@
     cfg: {}, stats: {}, operations: [], view: 'moments',
     moments: [], photos: [], lbList: [], lbIndex: 0,
     ssList: [], ssIndex: 0, ssTimer: null, ssPaused: false,
+    lbScale: 1, lbRotate: 0, lbX: 0, lbY: 0, lbPathShown: '',
     selectedDeletes: new Set(), lastConfirm: null, polling: false,
+    folder: localStorage.getItem('photoFolder') || '', folders: [],
   };
+
+  function withFolder(path) {
+    if (!state.folder) return path;
+    return path + (path.includes('?') ? '&' : '?') + 'folder=' + encodeURIComponent(state.folder);
+  }
+
+  function renderFolderFilter() {
+    const sel = $('#folderFilter');
+    if (!sel) return;
+    const folders = state.folders || [];
+    const known = new Set(folders.map(f => f.path));
+    if (state.folder && !known.has(state.folder)) {
+      state.folder = '';
+      localStorage.removeItem('photoFolder');
+    }
+    sel.innerHTML = '<option value="">全部目录</option>' + folders.map(f =>
+      `<option value="${esc(f.path)}">${esc(f.path)}（${f.count}）</option>`
+    ).join('');
+    sel.value = state.folder || '';
+  }
 
   const api = async (path, options = {}) => {
     const res = await fetch(path, {
@@ -40,9 +62,11 @@
   }
 
   async function bootstrap() {
-    const data = await api('/api/bootstrap');
+    const data = await api(withFolder('/api/bootstrap'));
     state.cfg = data.config;
     state.stats = data.stats;
+    state.folders = data.folders || [];
+    renderFolderFilter();
     state.templates = data.templates;
     state.operations = data.operations;
     document.documentElement.dataset.theme = state.cfg.viewer_theme || 'dark';
@@ -120,7 +144,7 @@
       $('#viewTitle').textContent = '时刻';
       $('#viewSubtitle').textContent = '按拍摄日期与地点自动聚合，相邻日期同地点合并';
       if (!state.cfg.scan_roots?.length) return renderEmpty(content);
-      const { moments } = await api('/api/moments');
+      const { moments } = await api(withFolder('/api/moments'));
       state.moments = moments;
       if (!moments.length) return renderEmpty(content, '扫描结果为空', '点击右上角「扫描照片」开始建立索引。');
       content.innerHTML = moments.map((m, i) => `
@@ -138,7 +162,7 @@
         btn.onclick = () => startSlideshow(moments[Number(btn.dataset.playMoment)].photos, 0);
       });
       content.querySelectorAll('[data-archive-moment]').forEach(btn => {
-        btn.onclick = () => openArchivePreview({ scope: { moment: btn.dataset.archiveMoment } });
+        btn.onclick = () => openArchivePreview({ scope: { moment: btn.dataset.archiveMoment, folder: state.folder || undefined } });
       });
       moments.forEach((m, i) => bindTiles(content.querySelector(`[data-grid="${i}"]`), m.photos));
       return;
@@ -147,7 +171,7 @@
     if (view === 'duplicates') {
       $('#viewTitle').textContent = '重复组';
       $('#viewSubtitle').textContent = '文件哈希 + 感知哈希检测；仅标记，勾选副本后可手动移入回收站';
-      const { photos } = await api('/api/photos?dup_only=1');
+      const { photos } = await api(withFolder('/api/photos?dup_only=1'));
       state.photos = photos;
       if (!photos.length) return renderEmpty(content, '未发现重复照片', '扫描后会自动标记完全重复与近似重复的照片。');
       const groups = {};
@@ -215,7 +239,7 @@
 
     const isUnknown = view === 'unknown';
     const label = view.startsWith('label:') ? view.split(':')[1] : null;
-    const { photos } = await api('/api/photos' + (label ? '?label=' + encodeURIComponent(label) : ''));
+    const { photos } = await api(withFolder('/api/photos' + (label ? '?label=' + encodeURIComponent(label) : '')));
     const list = isUnknown ? photos.filter(p => !p.taken_at || ['文件修改时间', '未知'].includes(p.time_source)) : photos;
     state.photos = list;
     $('#viewTitle').textContent = isUnknown ? '日期未知 / 待核对' : label;
@@ -223,18 +247,51 @@
       ? '无 EXIF 拍摄时间、由文件修改时间推断的照片，可在查看器中校正'
       : `共 ${list.length} 张 · 点击照片可校正标签、时间与地点`;
     if (!list.length) return renderEmpty(content, '没有符合条件的照片', '可先扫描照片或切换其他分类。');
+    const selectable = Boolean(label);
     content.innerHTML = `
       <div class="toolbar">
         <span class="hint">共 <b>${list.length}</b> 张</span>
+        ${selectable ? `<span class="hint">已选中 <b id="delSelectedCount">${state.selectedDeletes.size}</b> 张</span>` : ''}
         <span class="spacer"></span>
+        ${selectable ? '<button class="btn btn-ghost btn-sm" id="btnSelectAllLabel">全选</button><button class="btn btn-ghost btn-sm" id="btnClearLabel">取消全选</button><button class="btn btn-danger btn-sm" id="btnDeleteSelected">删除所选照片</button>' : ''}
         <button class="btn btn-accent btn-sm" id="btnPlayFiltered">▶ 自动放映</button>
         ${label ? '<button class="btn btn-ghost btn-sm" id="btnArchiveLabel">归档当前分类</button>' : ''}
       </div>
-      <div class="grid" id="flatGrid">${list.map(p => tileHtml(p)).join('')}</div>`;
+      <div class="grid" id="flatGrid">${list.map(p => tileHtml(p, { selectable })).join('')}</div>` + (selectable ? `
+        <div class="dup-sticky">
+          <span>已选中 <b id="delSelectedCountSticky">${state.selectedDeletes.size}</b> 张</span>
+          <button class="btn btn-danger" id="btnDeleteSelectedSticky">删除所选照片</button>
+        </div>` : '');
     bindTiles($('#flatGrid'), list);
     $('#btnPlayFiltered').onclick = () => startSlideshow(list, 0);
+    if (selectable) {
+      const syncLabelChecks = () => {
+        content.querySelectorAll('input[data-del]').forEach(cb => {
+          cb.checked = state.selectedDeletes.has(cb.dataset.del);
+        });
+        const cnt = $('#delSelectedCount');
+        if (cnt) cnt.textContent = state.selectedDeletes.size;
+        const stickyCnt = $('#delSelectedCountSticky');
+        if (stickyCnt) stickyCnt.textContent = state.selectedDeletes.size;
+      };
+      $('#btnSelectAllLabel').onclick = () => {
+        list.forEach(p => state.selectedDeletes.add(p.path));
+        syncLabelChecks();
+      };
+      $('#btnClearLabel').onclick = () => {
+        state.selectedDeletes.clear();
+        syncLabelChecks();
+      };
+      const deleteSelected = () => {
+        if (!state.selectedDeletes.size) return toast('请先勾选要删除的照片');
+        openDeletePreview(Array.from(state.selectedDeletes));
+      };
+      $('#btnDeleteSelected').onclick = deleteSelected;
+      $('#btnDeleteSelectedSticky').onclick = deleteSelected;
+      syncLabelChecks();
+    }
     const archiveLabelBtn = $('#btnArchiveLabel');
-    if (archiveLabelBtn) archiveLabelBtn.onclick = () => openArchivePreview({ scope: { label } });
+    if (archiveLabelBtn) archiveLabelBtn.onclick = () => openArchivePreview({ scope: { label, folder: state.folder || undefined } });
   }
 
   function renderEmpty(content, title = '开始整理你的照片', desc = '') {
@@ -255,15 +312,61 @@
     $('#lightbox').classList.remove('hidden');
     renderLightbox();
   }
-  function closeLightbox() { $('#lightbox').classList.add('hidden'); }
+  function closeLightbox() { $('#lightbox').classList.add('hidden'); state.lbPathShown = ''; }
+
+  function resetLightboxView() {
+    state.lbScale = 1;
+    state.lbRotate = 0;
+    state.lbX = 0;
+    state.lbY = 0;
+    applyLightboxView();
+  }
+
+  function rotationFit() {
+    const img = $('#lbImg');
+    const stage = $('.lb-stage');
+    if (!img || !stage || state.lbRotate % 180 === 0) return 1;
+    const w = img.clientWidth;
+    const h = img.clientHeight;
+    if (!w || !h) return 1;
+    return Math.min(1, stage.clientWidth / h, stage.clientHeight / w);
+  }
+
+  function applyLightboxView() {
+    const img = $('#lbImg');
+    if (!img) return;
+    const scale = state.lbScale * rotationFit();
+    img.style.transform = `translate(${state.lbX}px, ${state.lbY}px) rotate(${state.lbRotate}deg) scale(${scale})`;
+    img.style.cursor = state.lbScale > 1 ? 'grab' : 'default';
+  }
+
+  function zoomLightbox(factor) {
+    const next = Math.min(8, Math.max(0.2, state.lbScale * factor));
+    state.lbScale = Math.round(next * 100) / 100;
+    if (state.lbScale <= 1) { state.lbX = 0; state.lbY = 0; }
+    applyLightboxView();
+  }
+
+  function rotateLightbox(delta) {
+    state.lbRotate = (state.lbRotate + delta + 360) % 360;
+    state.lbX = 0;
+    state.lbY = 0;
+    applyLightboxView();
+  }
+
 
   function renderLightbox() {
     const p = state.lbList[state.lbIndex];
     if (!p) return closeLightbox();
+    if (state.lbPathShown !== p.path) {
+      resetLightboxView();
+      state.lbPathShown = p.path;
+    }
     $('#lbImg').src = slide(p);
     $('#lbMeta').innerHTML = `<b>${esc(p.label)}</b>${p.label_conf != null ? `（置信度 ${Math.round((p.label_conf || 0) * 100)}%）` : ''}
       · ${esc(p.taken_at || '日期未知')} <span style="opacity:.7">[${esc(p.time_source || '')}]</span>
       · ${esc(p.place || '地点未知')} <span style="opacity:.7">[${esc(p.place_source || '')}]</span>
+      · ${p.size != null ? fmtSize(p.size) : '大小未知'}
       ${p.label_detail ? ' · ' + esc(p.label_detail) : ''}`;
     $('#edLabel').value = LABELS.includes(p.label) ? p.label : '其他';
     $('#edDate').value = p.taken_at || '';
@@ -276,6 +379,10 @@
         await api('/api/reveal', { method: 'POST', body: { path: p.path } });
       } catch (err) { toast(err.message, true); }
     };
+    const prev = $('#lbPrev');
+    const next = $('#lbNext');
+    prev.disabled = state.lbIndex <= 0;
+    next.disabled = state.lbIndex >= state.lbList.length - 1;
   }
 
   /* ---------- 幻灯片 ---------- */
@@ -330,6 +437,7 @@
     $('#confirmResult').classList.add('hidden');
     $('#btnExecute').classList.remove('hidden');
     $('#btnExecute').disabled = false;
+    $('#btnExecute').textContent = '我已核对清单，确认执行';
     $('#btnUndo').classList.add('hidden');
     $('#confirmModal').classList.remove('hidden');
   }
@@ -343,14 +451,49 @@
       const url = mode === 'archive' ? '/api/archive/execute' : '/api/delete/execute';
       const res = await api(url, { method: 'POST', body: { token: preview.token, items: preview.items } });
       const summary = mode === 'archive' ? `已移动 ${res.moved}/${res.total} 张` : `已移入回收站 ${res.deleted}/${res.total} 张`;
-      $('#confirmResult').textContent = res.ok
-        ? `${summary}。备份目录：${res.backup_dir}。可点击下方「撤销本次操作」恢复。`
-        : `${summary}，但中途出错：${res.error}。已执行部分可从备份恢复。`;
-      $('#confirmResult').classList.remove('hidden');
-      btn.classList.add('hidden');
-      $('#btnUndo').classList.remove('hidden');
-      $('#btnUndo').dataset.opId = res.operation_id;
+      const hideUndoDialog = res.ok && state.cfg.show_undo_dialog !== true;
+      if (hideUndoDialog) {
+        $('#confirmModal').classList.add('hidden');
+      } else {
+        $('#confirmResult').textContent = res.ok
+          ? `${summary}。备份目录：${res.backup_dir}。可点击下方「撤销本次操作」恢复。`
+          : `${summary}，但中途出错：${res.error}。已执行部分可从备份恢复。`;
+        $('#confirmResult').classList.remove('hidden');
+        btn.classList.add('hidden');
+        $('#btnUndo').classList.remove('hidden');
+        $('#btnUndo').dataset.opId = res.operation_id;
+      }
+      if (mode === 'delete' && (res.deleted || 0) > 0) {
+        (preview.items || []).slice(0, res.deleted).forEach(it => state.selectedDeletes.delete(it.src));
+      }
       await bootstrap();
+      if (mode === 'delete') {
+        const deletedCount = res.deleted || 0;
+        const current = state.lbList && state.lbList[state.lbIndex];
+        const lbOpen = !$('#lightbox').classList.contains('hidden');
+        if (lbOpen && current && deletedCount > 0) {
+          const done = (preview.items || []).slice(0, deletedCount);
+          if (done.some(it => it.src === current.path)) {
+            const inCategory = String(state.view || '').startsWith('label:');
+            if (!inCategory) {
+              closeLightbox();
+            } else {
+              const deleted = new Set(done.map(it => it.src));
+              const oldIndex = state.lbIndex;
+              const remaining = state.lbList.filter(item => !deleted.has(item.path));
+              if (!remaining.length) {
+                closeLightbox();
+              } else {
+                let target = state.lbList.slice(oldIndex + 1).find(item => !deleted.has(item.path));
+                if (!target) target = state.lbList.slice(0, oldIndex).reverse().find(item => !deleted.has(item.path));
+                state.lbList = remaining;
+                state.lbIndex = Math.max(0, remaining.findIndex(item => item.path === target.path));
+                renderLightbox();
+              }
+            }
+          }
+        }
+      }
       toast(res.ok ? summary : '操作部分失败，请查看提示');
     } catch (err) {
       toast(err.message, true);
@@ -399,6 +542,7 @@
     $('#cfgTemplate').innerHTML = (state.templates || []).map(t => `<option ${t === c.archive_template ? 'selected' : ''}>${esc(t)}</option>`).join('');
     $('#cfgSeconds').value = c.slideshow_seconds || 4;
     $('#cfgMinSize').value = c.min_file_kb ?? 200;
+    $('#cfgShowUndo').checked = c.show_undo_dialog === true;
     $('#cfgDhash').value = c.dhash_threshold ?? 5;
     $('#cfgGeoProvider').value = c.geo_provider || 'amap';
     $('#cfgGeoKey').value = c.geo_api_key || '';
@@ -413,6 +557,7 @@
         archive_template: $('#cfgTemplate').value,
         slideshow_seconds: Number($('#cfgSeconds').value) || 4,
         min_file_kb: Math.max(0, Number($('#cfgMinSize').value) || 0),
+        show_undo_dialog: $('#cfgShowUndo').checked,
         dhash_threshold: Number($('#cfgDhash').value) || 5,
         geo_provider: $('#cfgGeoProvider').value,
         geo_api_key: $('#cfgGeoKey').value.trim(),
@@ -459,7 +604,15 @@
 
   /* ---------- 事件绑定 ---------- */
   function bindEvents() {
-    $$('.nav-item').forEach(b => b.onclick = () => { state.view = b.dataset.view; renderView(); });
+    const folderSel = $('#folderFilter');
+    if (folderSel) folderSel.onchange = () => {
+      state.folder = folderSel.value;
+      if (state.folder) localStorage.setItem('photoFolder', state.folder);
+      else localStorage.removeItem('photoFolder');
+      state.selectedDeletes.clear();
+      bootstrap().catch(err => toast(err.message, true));
+    };
+    $$('.nav-item').forEach(b => b.onclick = () => { state.view = b.dataset.view; state.selectedDeletes.clear(); renderView(); });
     $('#btnScan').onclick = () => startScan(false);
     $('#btnHistory').onclick = () => { renderOpHistory(); $('#historyModal').classList.remove('hidden'); };
     $('#btnSettings').onclick = openSettings;
@@ -484,8 +637,44 @@
     $('#btnToggleEdit').onclick = () => $('#lbEdit').classList.toggle('hidden');
 
     $('#btnCloseLb').onclick = closeLightbox;
-    $('#lbPrev').onclick = () => { state.lbIndex = (state.lbIndex - 1 + state.lbList.length) % state.lbList.length; renderLightbox(); };
-    $('#lbNext').onclick = () => { state.lbIndex = (state.lbIndex + 1) % state.lbList.length; renderLightbox(); };
+    $('#btnZoomIn').onclick = () => zoomLightbox(1.25);
+    $('#btnZoomOut').onclick = () => zoomLightbox(0.8);
+    $('#btnRotLeft').onclick = () => rotateLightbox(-90);
+    $('#btnRotRight').onclick = () => rotateLightbox(90);
+    $('#btnViewReset').onclick = () => resetLightboxView();
+    const lbStage = $('.lb-stage');
+    lbStage.addEventListener('wheel', (e) => {
+      if ($('#lightbox').classList.contains('hidden')) return;
+      e.preventDefault();
+      zoomLightbox(e.deltaY < 0 ? 1.15 : 1 / 1.15);
+    }, { passive: false });
+    const lbImg = $('#lbImg');
+    let dragging = false, dragX = 0, dragY = 0, originX = 0, originY = 0;
+    lbImg.addEventListener('mousedown', (e) => {
+      if (state.lbScale <= 1) return;
+      dragging = true;
+      dragX = e.clientX;
+      dragY = e.clientY;
+      originX = state.lbX;
+      originY = state.lbY;
+      lbImg.style.cursor = 'grabbing';
+      e.preventDefault();
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!dragging) return;
+      state.lbX = originX + (e.clientX - dragX);
+      state.lbY = originY + (e.clientY - dragY);
+      applyLightboxView();
+      lbImg.style.cursor = 'grabbing';
+    });
+    window.addEventListener('mouseup', () => {
+      if (!dragging) return;
+      dragging = false;
+      applyLightboxView();
+    });
+    lbImg.addEventListener('load', () => applyLightboxView());
+    $('#lbPrev').onclick = () => { if (state.lbIndex <= 0) return; state.lbIndex -= 1; renderLightbox(); };
+    $('#lbNext').onclick = () => { if (state.lbIndex >= state.lbList.length - 1) return; state.lbIndex += 1; renderLightbox(); };
     $('#btnPlayFromLb').onclick = () => startSlideshow(state.lbList, state.lbIndex);
     $('#btnDeleteOne').onclick = () => openDeletePreview([state.lbList[state.lbIndex].path]);
     $('#btnSaveOverride').onclick = async () => {
@@ -502,6 +691,15 @@
     };
 
     document.addEventListener('keydown', (e) => {
+      if (!$('#confirmModal').classList.contains('hidden') && e.key === 'Enter' && !e.repeat) {
+        const exec = $('#btnExecute');
+        const tag = (e.target && e.target.tagName) || '';
+        if (!exec.classList.contains('hidden') && !exec.disabled && tag !== 'BUTTON' && tag !== 'TEXTAREA' && tag !== 'INPUT' && tag !== 'SELECT') {
+          e.preventDefault();
+          exec.click();
+        }
+        return;
+      }
       if (!$('#slideshow').classList.contains('hidden')) {
         if (e.key === 'Escape') stopSlideshow();
         else if (e.key === 'ArrowRight') { state.ssIndex = (state.ssIndex + 1) % state.ssList.length; showSlide(); scheduleSlide(); }
@@ -513,6 +711,13 @@
         if (e.key === 'Escape') closeLightbox();
         else if (e.key === 'ArrowRight') $('#lbNext').click();
         else if (e.key === 'ArrowLeft') $('#lbPrev').click();
+        else if (e.key === 'Delete') {
+          const tag = (e.target && e.target.tagName) || '';
+          if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) return;
+          if (!$('#confirmModal').classList.contains('hidden')) return;
+          e.preventDefault();
+          $('#btnDeleteOne').click();
+        }
       }
     });
   }

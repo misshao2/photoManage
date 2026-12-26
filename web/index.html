@@ -37,6 +37,11 @@
         <span class="subtitle" id="viewSubtitle">按拍摄日期与地点聚合</span>
       </div>
       <div class="topbar-actions">
+        <label class="folder-filter">目录
+          <select id="folderFilter" title="只显示一个目录的照片">
+            <option value="">全部目录</option>
+          </select>
+        </label>
         <button class="btn btn-primary" id="btnScan">扫描照片</button>
         <button class="btn btn-ghost" id="btnHistory">操作记录</button>
         <button class="btn btn-ghost" id="btnSettings">设置</button>
@@ -83,6 +88,10 @@
       <div class="field">
         <label>幻灯片停留（秒）</label>
         <input id="cfgSeconds" type="number" min="1" max="60">
+      </div>
+      <div class="field">
+        <label class="check-line"><input id="cfgShowUndo" type="checkbox"> 操作完成后显示撤销弹框</label>
+        <small>默认关闭。关闭后，删除或归档完成会直接关掉确认框，仍可在「操作记录」里撤销。</small>
       </div>
       <details class="advanced">
         <summary>高级设置</summary>
@@ -141,6 +150,11 @@
 <div class="lightbox hidden" id="lightbox">
   <div class="lb-top">
     <div class="lb-actions">
+      <button class="btn btn-ghost btn-sm" id="btnZoomOut" title="缩小">缩小</button>
+      <button class="btn btn-ghost btn-sm" id="btnZoomIn" title="放大">放大</button>
+      <button class="btn btn-ghost btn-sm" id="btnRotLeft" title="向左旋转">左转</button>
+      <button class="btn btn-ghost btn-sm" id="btnRotRight" title="向右旋转">右转</button>
+      <button class="btn btn-ghost btn-sm" id="btnViewReset" title="恢复原始大小和方向">复位</button>
       <button class="btn btn-ghost btn-sm" id="btnPlayFromLb">▶ 从此张放映</button>
       <button class="btn btn-ghost btn-sm" id="btnDeleteOne">删除此照片</button>
       <button class="btn btn-icon" id="btnCloseLb">✕</button>
