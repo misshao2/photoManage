@@ -36,11 +36,12 @@ DEFAULTS = {
     "dhash_threshold": 5,
     "geo_provider": "amap",
     "geo_api_key": "",
-    "host": "127.0.0.1",
+    "host": "0.0.0.0",
     "port": 8765,
     "viewer_theme": "dark",
     "min_file_kb": 200,
     "show_undo_dialog": False,
+    "auto_clean_invalid": True,
 }
 
 _lock = threading.Lock()

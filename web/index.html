@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>PhotoMoments · 本地照片时刻</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
@@ -24,20 +24,27 @@
       <button class="nav-item" data-view="duplicates"><span class="nav-ico">⧉</span><span>重复组</span><em id="cnt-duplicates"></em></button>
       <button class="nav-item" data-view="unknown"><span class="nav-ico">◌</span><span>日期未知</span><em id="cnt-unknown"></em></button>
     </nav>
+    <div class="drawer-actions">
+      <button class="nav-item" id="btnDrawerHistory"><span class="nav-ico">↶</span><span>操作记录</span></button>
+      <button class="nav-item" id="btnDrawerSettings"><span class="nav-ico">⚙</span><span>设置</span></button>
+    </div>
     <div class="sidebar-foot">
       <div class="stat-line" id="statLine">尚未扫描照片</div>
-      <div class="privacy">本地处理 · 照片内容不出本机</div>
+      <div class="privacy">本地处理 · 照片不上传外网</div>
     </div>
   </aside>
 
   <main class="main">
     <header class="topbar">
       <div class="topbar-title">
-        <h1 id="viewTitle">时刻</h1>
-        <span class="subtitle" id="viewSubtitle">按拍摄日期与地点聚合</span>
+        <button class="btn btn-icon btn-menu" id="btnMenu" title="打开菜单" aria-label="打开菜单">☰</button>
+        <div>
+          <h1 id="viewTitle">时刻</h1>
+          <span class="subtitle" id="viewSubtitle">按拍摄日期与地点聚合</span>
+        </div>
       </div>
       <div class="topbar-actions">
-        <label class="folder-filter">目录
+        <label class="folder-filter"><span class="folder-filter-label">目录</span>
           <select id="folderFilter" title="只显示一个目录的照片">
             <option value="">全部目录</option>
           </select>
@@ -57,6 +64,7 @@
 
     <div class="content" id="content"></div>
   </main>
+  <div class="nav-backdrop hidden" id="navBackdrop"></div>
 </div>
 
 <!-- 设置 -->
@@ -92,6 +100,24 @@
       <div class="field">
         <label class="check-line"><input id="cfgShowUndo" type="checkbox"> 操作完成后显示撤销弹框</label>
         <small>默认关闭。关闭后，删除或归档完成会直接关掉确认框，仍可在「操作记录」里撤销。</small>
+      </div>
+      <div class="field">
+        <label class="check-line"><input id="cfgAutoClean" type="checkbox" checked> 扫描后自动清理失效索引</label>
+        <small>自动移除指向已不存在文件的索引记录（不删除任何照片文件），清理前会备份索引库。</small>
+      </div>
+      <div class="field">
+        <label>手动清理</label>
+        <div class="field-row">
+          <button class="btn btn-ghost btn-sm" id="btnCleanInvalid">检查并清理失效索引</button>
+        </div>
+        <small>先核对失效数量，确认后备份索引库并清理；操作记录与回收站不受影响。</small>
+      </div>
+      <div class="field">
+        <label>清空重建</label>
+        <div class="danger-box">一键清空照片索引、人工校正、地名缓存与操作记录，然后重新扫描。不会删除或移动任何照片文件，执行前会自动备份索引库。</div>
+      </div>
+      <div class="field">
+        <button class="btn btn-danger btn-sm" id="btnResetAll">一键清空所有记录并重新扫描</button>
       </div>
       <details class="advanced">
         <summary>高级设置</summary>
@@ -180,7 +206,11 @@
 <div class="slideshow hidden" id="slideshow">
   <img id="ssImg" alt="">
   <div class="ss-caption" id="ssCaption"></div>
-  <div class="ss-hint">← / → 切换 · 空格 暂停 · Esc 退出</div>
+  <div class="ss-controls">
+    <button class="btn btn-ghost btn-sm" id="btnSsPause">暂停</button>
+    <button class="btn btn-ghost btn-sm" id="btnSsExit">退出</button>
+  </div>
+  <div class="ss-hint">← / → 切换 · 空格 暂停 · Esc 退出 · 左右滑动切换</div>
 </div>
 
 <div class="toast hidden" id="toast"></div>

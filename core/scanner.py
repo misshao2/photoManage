@@ -17,6 +17,8 @@ STATE = {
     "added": 0,
     "updated": 0,
     "skipped": 0,
+    "cleaned": 0,
+    "cleanup_backup": None,
     "errors": [],
     "started_at": None,
     "finished_at": None,
@@ -70,7 +72,8 @@ def _scan_worker(cfg: dict, full: bool = False) -> None:
     import datetime
     roots = cfg.get("scan_roots") or []
     _set(running=True, phase="discover", total=0, processed=0, added=0, updated=0,
-         skipped=0, errors=[], started_at=datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+         skipped=0, cleaned=0, cleanup_backup=None, errors=[],
+         started_at=datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
          finished_at=None)
     try:
         db.init_db()
@@ -142,7 +145,17 @@ def _scan_worker(cfg: dict, full: bool = False) -> None:
                         if not Path(r["path"]).exists():
                             conn.execute("UPDATE photos SET missing=1 WHERE id=?", (r["id"],))
 
-        _set(phase="dedup")
+        cleaned = 0
+        cleanup_backup = None
+        if cfg.get("auto_clean_invalid", True):
+            _set(phase="cleanup")
+            try:
+                if db.preview_invalid_paths(limit=0)["invalid"]:
+                    cleanup_backup = db.backup_index()
+                    cleaned = db.cleanup_invalid_paths()["removed"]
+            except Exception as exc:
+                _set(errors=STATE["errors"] + [f"清理失效索引失败：{exc}"])
+        _set(cleaned=cleaned, cleanup_backup=cleanup_backup, phase="dedup")
         dedup.recompute_groups(int(cfg.get("dhash_threshold", 5)))
         _set(phase="done", finished_at=datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
     except Exception:

@@ -1,4 +1,4 @@
-"""PhotoMoments 本地 Web 服务：仅监听 127.0.0.1，照片内容不出本机。"""
+"""PhotoMoments 本地 Web 服务：默认监听 0.0.0.0，支持本机与局域网访问，照片不上传外网。"""
 from __future__ import annotations
 
 import json
@@ -19,6 +19,7 @@ WEB_DIR = BASE_DIR / "web"
 UPDATABLE_KEYS = {
     "scan_roots", "archive_root", "archive_template", "geo_provider",
     "geo_api_key", "slideshow_seconds", "dhash_threshold", "viewer_theme", "min_file_kb", "show_undo_dialog",
+    "auto_clean_invalid",
 }
 
 
@@ -34,20 +35,69 @@ def _pick_folder(title: str) -> str:
         script = r"""
 Add-Type -AssemblyName System.Windows.Forms
 [System.Windows.Forms.Application]::EnableVisualStyles()
-$owner = New-Object System.Windows.Forms.Form
-$owner.TopMost = $true
-$owner.ShowInTaskbar = $false
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+public static class PickerTop {
+  private static volatile bool _stop;
+  private static Thread _worker;
+  public static void Start(uint pid) {
+    _stop = false;
+    _worker = new Thread(delegate() {
+      while (!_stop) {
+        Bring(pid);
+        Thread.Sleep(150);
+      }
+    });
+    _worker.IsBackground = true;
+    _worker.Start();
+  }
+  public static void Stop() {
+    _stop = true;
+    if (_worker != null) _worker.Join(1000);
+  }
+  private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+  [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, StringBuilder name, int maxCount);
+  [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int cmd);
+  [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  public static void Bring(uint pid) {
+    EnumWindows(delegate(IntPtr h, IntPtr l) {
+      uint p;
+      GetWindowThreadProcessId(h, out p);
+      StringBuilder cls = new StringBuilder(256);
+      GetClassName(h, cls, cls.Capacity);
+      if (p == pid && IsWindowVisible(h) && cls.ToString() == "#32770") {
+        ShowWindow(h, 9);
+        SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040);
+        SetForegroundWindow(h);
+      }
+      return true;
+    }, IntPtr.Zero);
+  }
+}
+"@
 $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
 $dialog.Description = $env:PHOTOMOMENTS_PICK_TITLE
 $dialog.ShowNewFolderButton = $true
 try { $dialog.UseDescriptionForTitle = $true } catch {}
-$result = $dialog.ShowDialog($owner)
-$owner.Dispose()
+[PickerTop]::Start([uint32]$PID)
+try {
+  $result = $dialog.ShowDialog()
+} finally {
+  [PickerTop]::Stop()
+}
 if ($result -eq [System.Windows.Forms.DialogResult]::OK) {
   $utf8 = New-Object System.Text.UTF8Encoding $false
   [Console]::OutputEncoding = $utf8
   [Console]::Out.Write($dialog.SelectedPath)
 }
+exit 0
 """
         env = os.environ.copy()
         env["PHOTOMOMENTS_PICK_TITLE"] = title
@@ -236,6 +286,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"photos": photos})
             if path == "/api/operations":
                 return self._json({"operations": db.list_operations()})
+            if path == "/api/cleanup/preview":
+                return self._json(db.preview_invalid_paths())
+            if path == "/api/reset/preview":
+                return self._json(db.preview_reset())
             return self._json({"error": "not found"}, 404)
         except Exception as exc:
             return self._json({"error": str(exc)}, 500)
@@ -260,6 +314,8 @@ class Handler(BaseHTTPRequestHandler):
                     updates["min_file_kb"] = max(0, min(1024 * 100, int(updates["min_file_kb"])))
                 if "show_undo_dialog" in updates:
                     updates["show_undo_dialog"] = bool(updates["show_undo_dialog"])
+                if "auto_clean_invalid" in updates:
+                    updates["auto_clean_invalid"] = bool(updates["auto_clean_invalid"])
                 return self._json({"config": config.save(updates)})
 
             if path == "/api/pick-folder":
@@ -305,6 +361,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(fileops.execute_delete(body.get("token", ""), body.get("items", [])))
             if path == "/api/operations/undo":
                 return self._json(fileops.undo_operation(int(body.get("id"))))
+            if path == "/api/cleanup/execute":
+                backup = db.backup_index()
+                result = db.cleanup_invalid_paths()
+                result["ok"] = True
+                result["backup"] = backup
+                return self._json(result)
+            if path == "/api/reset/execute":
+                backup = db.backup_index("index_before_reset")
+                result = db.clear_all_records()
+                result["ok"] = True
+                result["backup"] = backup
+                return self._json(result)
             return self._json({"error": "not found"}, 404)
         except ValueError as exc:
             return self._json({"error": str(exc)}, 400)
@@ -315,13 +383,19 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     db.init_db()
     cfg = config.load()
-    host = cfg.get("host") or "127.0.0.1"
-    if host not in ("127.0.0.1", "localhost"):
-        host = "127.0.0.1"
+    import ipaddress
+    host = str(cfg.get("host") or "0.0.0.0").strip()
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        host = "0.0.0.0" if host.lower() in ("localhost", "") else "127.0.0.1"
     port = int(cfg.get("port") or 8765)
     srv = Server((host, port), Handler)
     print(f"[PhotoMoments] 服务已启动：http://{host}:{port}")
-    print("[PhotoMoments] 照片内容仅在本机处理；按 Ctrl+C 退出。")
+    if host == "0.0.0.0":
+        print("[PhotoMoments] 局域网可访问；请仅在可信网络使用，照片不上传外网。按 Ctrl+C 退出。")
+    else:
+        print("[PhotoMoments] 照片内容仅在本机处理；按 Ctrl+C 退出。")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

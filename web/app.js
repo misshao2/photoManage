@@ -392,6 +392,7 @@
     state.ssList = list;
     state.ssIndex = index;
     state.ssPaused = false;
+    $('#btnSsPause').textContent = '暂停';
     $('#slideshow').classList.remove('hidden');
     showSlide();
     scheduleSlide();
@@ -543,6 +544,7 @@
     $('#cfgSeconds').value = c.slideshow_seconds || 4;
     $('#cfgMinSize').value = c.min_file_kb ?? 200;
     $('#cfgShowUndo').checked = c.show_undo_dialog === true;
+    $('#cfgAutoClean').checked = c.auto_clean_invalid !== false;
     $('#cfgDhash').value = c.dhash_threshold ?? 5;
     $('#cfgGeoProvider').value = c.geo_provider || 'amap';
     $('#cfgGeoKey').value = c.geo_api_key || '';
@@ -558,6 +560,7 @@
         slideshow_seconds: Number($('#cfgSeconds').value) || 4,
         min_file_kb: Math.max(0, Number($('#cfgMinSize').value) || 0),
         show_undo_dialog: $('#cfgShowUndo').checked,
+        auto_clean_invalid: $('#cfgAutoClean').checked,
         dhash_threshold: Number($('#cfgDhash').value) || 5,
         geo_provider: $('#cfgGeoProvider').value,
         geo_api_key: $('#cfgGeoKey').value.trim(),
@@ -572,6 +575,39 @@
       } else {
         toast('设置已保存');
       }
+    } catch (err) { toast(err.message, true); }
+  }
+
+  async function cleanInvalidLinks() {
+    try {
+      const info = await api('/api/cleanup/preview');
+      if (!info.invalid) return toast(`没有失效索引：${info.total} 条记录全部有效`);
+      const ok = window.confirm(
+        `共 ${info.total} 条索引，其中 ${info.invalid} 条指向的文件已不存在（其中 ${info.marked_missing} 条已标记失效）。\n\n` +
+        `将先备份索引库，再移除这些失效索引记录；不会删除任何照片文件。\n\n确定继续吗？`
+      );
+      if (!ok) return;
+      const res = await api('/api/cleanup/execute', { method: 'POST', body: {} });
+      toast(`已清理 ${res.removed} 条失效索引，保留 ${res.kept} 条；已备份 ${res.backup.split(/[\\/]/).pop()}`);
+      await bootstrap();
+    } catch (err) { toast(err.message, true); }
+  }
+
+  async function resetAllRecords() {
+    try {
+      const info = await api('/api/reset/preview');
+      const c = info.counts;
+      const ok = window.confirm(
+        `即将清空：照片索引 ${c.photos} 条、人工校正 ${c.overrides} 条、地名缓存 ${c.geo_cache} 条、操作记录 ${c.operations} 条。\n\n` +
+        `不会删除或移动任何照片文件，执行前会自动备份索引库；清空后将按当前照片根目录重新扫描。\n\n确定继续吗？`
+      );
+      if (!ok) return;
+      const res = await api('/api/reset/execute', { method: 'POST', body: {} });
+      $('#settingsModal').classList.add('hidden');
+      toast(`已清空 ${res.total} 条记录，已备份 ${res.backup.split(/[\\/]/).pop()}`);
+      await bootstrap();
+      if (state.cfg.scan_roots?.length) await startScan(false);
+      else { toast('索引已清空，请先填写照片根目录再扫描'); openSettings(); }
     } catch (err) { toast(err.message, true); }
   }
 
@@ -594,7 +630,7 @@
     $('#scanFill').style.width = pct + '%';
     $('#scanText').textContent = s.running
       ? `${s.phase} · ${s.processed}/${s.total}（新增 ${s.added}，更新 ${s.updated}，跳过 ${s.skipped}）`
-      : `扫描完成：新增 ${s.added}，更新 ${s.updated}，跳过 ${s.skipped}，失败 ${s.errors.length}`;
+      : `扫描完成：新增 ${s.added}，更新 ${s.updated}，跳过 ${s.skipped}，清理失效 ${s.cleaned || 0}，失败 ${s.errors.length}`;
     if (s.running) return setTimeout(pollScan, 700);
     state.polling = false;
     setTimeout(() => $('#scanBanner').classList.add('hidden'), 2500);
@@ -603,7 +639,18 @@
   }
 
   /* ---------- 事件绑定 ---------- */
+  function setNavOpen(open) {
+    $('.sidebar').classList.toggle('open', open);
+    $('#navBackdrop').classList.toggle('hidden', !open);
+  }
+
   function bindEvents() {
+    $('#btnMenu').onclick = () => setNavOpen(!$('.sidebar').classList.contains('open'));
+    $('#navBackdrop').onclick = () => setNavOpen(false);
+    $('#btnDrawerHistory').onclick = () => { setNavOpen(false); renderOpHistory(); $('#historyModal').classList.remove('hidden'); };
+    $('#btnDrawerSettings').onclick = () => { setNavOpen(false); openSettings(); };
+    window.addEventListener('resize', () => { if (window.innerWidth > 900) setNavOpen(false); });
+
     const folderSel = $('#folderFilter');
     if (folderSel) folderSel.onchange = () => {
       state.folder = folderSel.value;
@@ -612,7 +659,9 @@
       state.selectedDeletes.clear();
       bootstrap().catch(err => toast(err.message, true));
     };
-    $$('.nav-item').forEach(b => b.onclick = () => { state.view = b.dataset.view; state.selectedDeletes.clear(); renderView(); });
+    $$('.nav-item').forEach(b => b.onclick = () => {
+      state.view = b.dataset.view; state.selectedDeletes.clear(); setNavOpen(false); renderView();
+    });
     $('#btnScan').onclick = () => startScan(false);
     $('#btnHistory').onclick = () => { renderOpHistory(); $('#historyModal').classList.remove('hidden'); };
     $('#btnSettings').onclick = openSettings;
@@ -624,6 +673,8 @@
     };
     $$('[data-close]').forEach(b => b.onclick = () => $('#' + b.dataset.close).classList.add('hidden'));
     $('#btnSaveConfig').onclick = saveSettings;
+    $('#btnCleanInvalid').onclick = cleanInvalidLinks;
+    $('#btnResetAll').onclick = resetAllRecords;
     $('#btnCancelConfirm').onclick = () => $('#confirmModal').classList.add('hidden');
     $('#btnExecute').onclick = executeConfirm;
     $('#btnUndo').onclick = (e) => undoOp(Number(e.target.dataset.opId));
@@ -673,6 +724,79 @@
       applyLightboxView();
     });
     lbImg.addEventListener('load', () => applyLightboxView());
+
+    // 触摸手势：放大后单指平移、双指捏合缩放；未放大时左右滑动切图
+    let touchMode = '', lastDist = 0, startX = 0, startY = 0, lastX = 0, lastY = 0;
+    const distOf = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    lbStage.addEventListener('touchstart', (e) => {
+      if ($('#lightbox').classList.contains('hidden')) return;
+      if (e.touches.length === 2) {
+        touchMode = 'pinch';
+        lastDist = distOf(e.touches);
+      } else if (e.touches.length === 1) {
+        touchMode = state.lbScale > 1 ? 'pan' : 'swipe';
+        startX = lastX = e.touches[0].clientX;
+        startY = lastY = e.touches[0].clientY;
+      }
+    }, { passive: true });
+    lbStage.addEventListener('touchmove', (e) => {
+      if ($('#lightbox').classList.contains('hidden')) return;
+      if (e.touches.length === 2 && touchMode === 'pinch') {
+        e.preventDefault();
+        const d = distOf(e.touches);
+        if (lastDist > 0 && d > 0) zoomLightbox(d / lastDist);
+        lastDist = d;
+      } else if (e.touches.length === 1 && touchMode === 'pan') {
+        e.preventDefault();
+        const x = e.touches[0].clientX, y = e.touches[0].clientY;
+        state.lbX += x - lastX;
+        state.lbY += y - lastY;
+        lastX = x; lastY = y;
+        applyLightboxView();
+      }
+    }, { passive: false });
+    lbStage.addEventListener('touchend', (e) => {
+      if (touchMode === 'swipe' && e.changedTouches.length === 1) {
+        const dx = e.changedTouches[0].clientX - startX;
+        const dy = e.changedTouches[0].clientY - startY;
+        if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+          if (dx < 0 && state.lbIndex < state.lbList.length - 1) { state.lbIndex += 1; renderLightbox(); }
+          else if (dx > 0 && state.lbIndex > 0) { state.lbIndex -= 1; renderLightbox(); }
+        }
+      }
+      if (e.touches.length === 0) touchMode = '';
+      else if (e.touches.length === 1) {
+        touchMode = state.lbScale > 1 ? 'pan' : 'swipe';
+        lastX = startX = e.touches[0].clientX;
+        lastY = startY = e.touches[0].clientY;
+      } else if (e.touches.length === 2) { touchMode = 'pinch'; lastDist = distOf(e.touches); }
+    }, { passive: true });
+
+    // 幻灯片触摸滑动与按钮
+    const ss = $('#slideshow');
+    let ssStartX = 0, ssStartY = 0;
+    ss.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1) return;
+      ssStartX = e.touches[0].clientX;
+      ssStartY = e.touches[0].clientY;
+    }, { passive: true });
+    ss.addEventListener('touchend', (e) => {
+      if (!e.changedTouches.length || e.touches.length || !state.ssList.length) return;
+      const dx = e.changedTouches[0].clientX - ssStartX;
+      const dy = e.changedTouches[0].clientY - ssStartY;
+      if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy)) {
+        if (dx < 0) state.ssIndex = (state.ssIndex + 1) % state.ssList.length;
+        else state.ssIndex = (state.ssIndex - 1 + state.ssList.length) % state.ssList.length;
+        showSlide(); scheduleSlide();
+      }
+    }, { passive: true });
+    $('#btnSsPause').onclick = () => {
+      state.ssPaused = !state.ssPaused;
+      $('#btnSsPause').textContent = state.ssPaused ? '继续' : '暂停';
+      scheduleSlide();
+    };
+    $('#btnSsExit').onclick = stopSlideshow;
+
     $('#lbPrev').onclick = () => { if (state.lbIndex <= 0) return; state.lbIndex -= 1; renderLightbox(); };
     $('#lbNext').onclick = () => { if (state.lbIndex >= state.lbList.length - 1) return; state.lbIndex += 1; renderLightbox(); };
     $('#btnPlayFromLb').onclick = () => startSlideshow(state.lbList, state.lbIndex);
@@ -691,6 +815,10 @@
     };
 
     document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && $('.sidebar').classList.contains('open')) {
+        setNavOpen(false);
+        return;
+      }
       if (!$('#confirmModal').classList.contains('hidden') && e.key === 'Enter' && !e.repeat) {
         const exec = $('#btnExecute');
         const tag = (e.target && e.target.tagName) || '';

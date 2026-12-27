@@ -1,6 +1,7 @@
 """SQLite 索引库：自动分类结果与人工覆盖值分离存储。"""
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -137,6 +138,75 @@ def all_photos(only_present: bool = True):
         sql += " WHERE " + " AND ".join(clauses)
     sql += " ORDER BY taken_at DESC, path ASC"
     return connect().execute(sql, params).fetchall()
+
+
+def backup_index(prefix: str = "index_before_cleanup") -> str:
+    """以 SQLite 在线备份方式生成索引库一致性快照（含 WAL 内容），返回备份路径。"""
+    import sqlite3
+    from datetime import datetime
+    config.ensure_dirs()
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    dst = config.BACKUP_DIR / f"{prefix}_{stamp}.sqlite"
+    src = sqlite3.connect(str(config.DB_PATH), timeout=30)
+    out = sqlite3.connect(str(dst))
+    try:
+        src.backup(out)
+    finally:
+        out.close()
+        src.close()
+    return str(dst)
+
+
+def preview_invalid_paths(limit: int = 20) -> dict:
+    """只读核对索引中指向已不存在文件的失效路径，返回统计与样本。"""
+    rows = connect().execute("SELECT path, missing FROM photos ORDER BY path").fetchall()
+    dead = [r["path"] for r in rows if not os.path.exists(r["path"])]
+    return {
+        "total": len(rows),
+        "invalid": len(dead),
+        "valid": len(rows) - len(dead),
+        "marked_missing": sum(1 for r in rows if r["missing"]),
+        "samples": dead[:max(0, min(int(limit), 100))],
+    }
+
+
+def cleanup_invalid_paths() -> dict:
+    """移除指向已不存在文件的索引记录及其人工校正；不触碰任何照片文件。"""
+    rows = connect().execute("SELECT path FROM photos").fetchall()
+    dead = [r["path"] for r in rows if not os.path.exists(r["path"])]
+    for start in range(0, len(dead), 500):
+        batch = dead[start:start + 500]
+        marks = ",".join("?" for _ in batch)
+        with transaction() as conn:
+            conn.execute(f"DELETE FROM overrides WHERE path IN ({marks})", batch)
+            conn.execute(f"DELETE FROM photos WHERE path IN ({marks})", batch)
+    return {"total": len(rows), "removed": len(dead), "kept": len(rows) - len(dead)}
+
+
+def preview_reset() -> dict:
+    """只读统计将被清空的表；不触碰照片文件。"""
+    conn = connect()
+    counts = {
+        table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        for table in ("photos", "overrides", "geo_cache", "operations")
+    }
+    return {
+        "counts": counts,
+        "warning": "将清空照片索引、人工校正、地名缓存与操作记录，以便重新扫描；不会删除或移动任何照片文件，执行前会自动备份索引库。",
+    }
+
+
+def clear_all_records() -> dict:
+    """清空所有索引与记录表（不触碰照片文件），返回各表删除条数。"""
+    conn = connect()
+    counts = {
+        table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        for table in ("photos", "overrides", "geo_cache", "operations")
+    }
+    with transaction() as c:
+        for table in ("photos", "overrides", "geo_cache", "operations"):
+            c.execute(f"DELETE FROM {table}")
+    return {"cleared": counts, "total": sum(counts.values())}
 
 
 def apply_override(row: dict | sqlite3.Row) -> dict:
