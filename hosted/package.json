@@ -6,7 +6,7 @@
     "build": "next build && node scripts/migrate.mjs",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test lib/moments.test.ts lib/dedup.test.ts lib/classify.test.ts lib/exif.test.ts"
+    "test": "node --experimental-strip-types --test lib/moments.test.ts lib/dedup.test.ts lib/classify.test.ts lib/exif.test.ts lib/exif-write.test.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.3.14",

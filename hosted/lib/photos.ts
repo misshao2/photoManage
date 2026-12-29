@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { classifyPhoto } from "./classify";
 import { sql } from "./db";
 import { recomputeGroups } from "./dedup";
+import { embedJpegExif } from "./exif-write";
 import { MAX_THUMB_BYTES, MAX_UPLOAD_BYTES, TOKEN_TTL_MS } from "./limits";
 
 export type PhotoRow = {
@@ -133,8 +134,21 @@ export async function getImage(owner: string, id: string, kind: "thumb" | "full"
   );
   const row = rows[0];
   if (!row) return undefined;
+  let bytes = asBuffer(row.data);
+  if (kind === "full") {
+    const photo = await getPhoto(owner, id);
+    if (photo) {
+      bytes = Buffer.from(
+        embedJpegExif(bytes, {
+          takenAt: photo.ov_taken_at ?? photo.taken_at,
+          lat: photo.lat,
+          lon: photo.lon,
+        }),
+      );
+    }
+  }
   return {
-    bytes: asBuffer(row.data),
+    bytes,
     mime: kind === "thumb" ? "image/jpeg" : String(row.mime || "image/jpeg"),
   };
 }
@@ -255,6 +269,14 @@ export async function insertPhoto(owner: string, incoming: IncomingPhoto): Promi
   const place = incoming.lat != null && incoming.lon != null
     ? `坐标 ${incoming.lat.toFixed(2)}, ${incoming.lon.toFixed(2)}`
     : null;
+  const storedBytes = Buffer.from(
+    embedJpegExif(incoming.bytes, {
+      takenAt,
+      lat: incoming.lat,
+      lon: incoming.lon,
+      cameraMake: incoming.cameraMake,
+    }),
+  );
   await sql(
     `INSERT INTO photos (
       id, owner_sub, album, name, mime, size, sha256, dhash, width, height, format,
@@ -266,12 +288,12 @@ export async function insertPhoto(owner: string, incoming: IncomingPhoto): Promi
       $21,$22
     )`,
     [
-      id, owner, album, incoming.name.slice(0, 200), "image/jpeg", incoming.bytes.length, sha256,
+      id, owner, album, incoming.name.slice(0, 200), "image/jpeg", storedBytes.length, sha256,
       (incoming.dhash || "").slice(0, 32), incoming.width ?? null, incoming.height ?? null, "JPEG",
       takenAt, timeSource,
       incoming.lat ?? null, incoming.lon ?? null, place, place ? "EXIF GPS" : null,
       classified.label, classified.conf, classified.detail,
-      incoming.bytes, incoming.thumb,
+      storedBytes, incoming.thumb,
     ],
   );
   await refreshDuplicates(owner);
