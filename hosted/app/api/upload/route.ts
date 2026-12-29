@@ -1,6 +1,6 @@
 import { parseJpegExif } from "../../../lib/exif";
 import { json, jsonError } from "../../../lib/http";
-import { MAX_BATCH_UPLOAD, MAX_UPLOAD_BYTES } from "../../../lib/limits";
+import { MAX_UPLOAD_BYTES } from "../../../lib/limits";
 import { insertPhoto } from "../../../lib/photos";
 import { ownerKey, requireOwner } from "../../../lib/owner";
 
@@ -93,5 +93,3 @@ function num(value: unknown): number | undefined {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   return undefined;
 }
-
-void MAX_BATCH_UPLOAD;

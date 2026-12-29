@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { classifyPhoto } from "./classify";
 import { sql } from "./db";
 import { recomputeGroups } from "./dedup";
-import { MAX_PHOTOS_PER_USER, MAX_TOTAL_BYTES, MAX_UPLOAD_BYTES, TOKEN_TTL_MS } from "./limits";
+import { MAX_UPLOAD_BYTES, TOKEN_TTL_MS } from "./limits";
 
 export type PhotoRow = {
   id: string;
@@ -139,16 +139,6 @@ export async function getImage(owner: string, id: string, kind: "thumb" | "full"
   };
 }
 
-export async function usage(owner: string): Promise<{ count: number; bytes: number }> {
-  const rows = await sql<{ count: string | number; bytes: string | number }>(
-    `SELECT COUNT(*)::int AS count, COALESCE(SUM(size), 0)::bigint AS bytes
-     FROM photos WHERE owner_sub = $1 AND deleted_at IS NULL`,
-    [owner],
-  );
-  const row = rows[0];
-  return { count: Number(row?.count ?? 0), bytes: Number(row?.bytes ?? 0) };
-}
-
 export async function loadConfig(owner: string): Promise<ConfigRow> {
   const rows = await sql<ConfigRow>(
     `SELECT slideshow_seconds, dhash_threshold, viewer_theme, min_file_kb, show_undo_dialog
@@ -234,13 +224,6 @@ export async function insertPhoto(owner: string, incoming: IncomingPhoto): Promi
   }
   if (incoming.thumb.length > 800_000) {
     throw new Error("缩略图过大");
-  }
-  const used = await usage(owner);
-  if (used.count >= MAX_PHOTOS_PER_USER) {
-    throw new Error(`每位用户最多保存 ${MAX_PHOTOS_PER_USER} 张照片`);
-  }
-  if (used.bytes + incoming.bytes.length > MAX_TOTAL_BYTES) {
-    throw new Error("云端容量已满（约 250 MB），请先删除部分照片");
   }
   const sha256 = createHash("sha256").update(incoming.bytes).digest("hex");
   const existing = await sql<PhotoRow>(

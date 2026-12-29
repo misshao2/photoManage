@@ -29,8 +29,6 @@ export async function GET(request: Request) {
       haar_available: false,
       viewer: viewerPublic(identity),
       limits: {
-        max_photos: 200,
-        max_total_mb: 250,
         max_file_mb: 3.5,
       },
     });

@@ -300,7 +300,7 @@
     content.innerHTML = `<div class="empty">
       <div class="empty-ico">◈</div>
       <h2>${esc(title)}</h2>
-      <p>${desc || '从手机相册或电脑选择照片上传到云端。登录后可在任意设备打开同一相册。单张压缩后需小于 3.5 MB，每位最多 200 张 / 约 250 MB。'}</p>
+      <p>${desc || '从手机相册或电脑选择照片上传到云端。登录后可在任意设备打开同一相册。单张会自动缩小并转为 JPEG（托管单次请求约 3.5 MB 上限）。张数和总容量不限额。'}</p>
       <button class="btn btn-primary" id="btnEmptyUpload">上传照片</button>
     </div>`;
     $('#btnEmptyUpload').onclick = () => $('#fileInput').click();
@@ -999,9 +999,9 @@
   async function uploadFiles(files) {
     if (!files.length) return;
     const minBytes = Math.max(0, Number(state.cfg.min_file_kb) || 0) * 1024;
-    const picked = files.filter((f) => f.size >= minBytes).slice(0, 40);
+    const picked = files.filter((f) => f.size >= minBytes);
     if (!picked.length) return toast('没有符合大小要求的图片', true);
-    if (picked.length < files.length) toast(`已跳过 ${files.length - picked.length} 个过小或超出批次的文件`);
+    if (picked.length < files.length) toast(`已跳过 ${files.length - picked.length} 个过小的文件`);
     state.polling = true;
     $('#scanBanner').classList.remove('hidden');
     let added = 0, dup = 0, failed = 0;
