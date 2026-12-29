@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { classifyPhoto } from "./classify";
 import { sql } from "./db";
 import { recomputeGroups } from "./dedup";
-import { MAX_UPLOAD_BYTES, TOKEN_TTL_MS } from "./limits";
+import { MAX_THUMB_BYTES, MAX_UPLOAD_BYTES, TOKEN_TTL_MS } from "./limits";
 
 export type PhotoRow = {
   id: string;
@@ -220,9 +220,9 @@ export type IncomingPhoto = {
 
 export async function insertPhoto(owner: string, incoming: IncomingPhoto): Promise<{ photo: ReturnType<typeof publicPhoto>; duplicate: boolean }> {
   if (incoming.bytes.length > MAX_UPLOAD_BYTES) {
-    throw new Error(`单张照片压缩后需小于 ${(MAX_UPLOAD_BYTES / 1024 / 1024).toFixed(1)} MB`);
+    throw new Error(`单张照片压缩后需小于 ${(MAX_UPLOAD_BYTES / 1e6).toFixed(1)} MB`);
   }
-  if (incoming.thumb.length > 800_000) {
+  if (incoming.thumb.length > MAX_THUMB_BYTES) {
     throw new Error("缩略图过大");
   }
   const sha256 = createHash("sha256").update(incoming.bytes).digest("hex");

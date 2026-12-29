@@ -29,7 +29,7 @@ export async function GET(request: Request) {
       haar_available: false,
       viewer: viewerPublic(identity),
       limits: {
-        max_file_mb: 3.5,
+        max_file_mb: 4.2,
       },
     });
   } catch (error) {

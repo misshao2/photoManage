@@ -300,7 +300,7 @@
     content.innerHTML = `<div class="empty">
       <div class="empty-ico">◈</div>
       <h2>${esc(title)}</h2>
-      <p>${desc || '从手机相册或电脑选择照片上传到云端。登录后可在任意设备打开同一相册。单张会自动缩小并转为 JPEG（托管单次请求约 3.5 MB 上限）。张数和总容量不限额。'}</p>
+      <p>${desc || '从手机相册或电脑选择照片上传到云端。登录后可在任意设备打开同一相册。单张会自动缩小并转为 JPEG（约 4.2 MB 上限）。张数和总容量不限额。'}</p>
       <button class="btn btn-primary" id="btnEmptyUpload">上传照片</button>
     </div>`;
     $('#btnEmptyUpload').onclick = () => $('#fileInput').click();
@@ -970,15 +970,20 @@
     const oriented = drawOriented(img, exif.orientation || 1);
     let quality = 0.82;
     let display = await canvasToBlob(oriented, 2560, quality);
-    while (display.blob && display.blob.size > 3_400_000 && quality > 0.5) {
+    while (display.blob && display.blob.size > 4_100_000 && quality > 0.5) {
       quality -= 0.08;
       display = await canvasToBlob(oriented, 2560, quality);
     }
-    if (!display.blob || display.blob.size > 3_500_000) {
+    if (!display.blob || display.blob.size > 4_200_000) {
       display = await canvasToBlob(oriented, 1920, 0.72);
     }
     if (!display.blob) throw new Error(`${file.name} 压缩失败`);
-    const thumb = await canvasToBlob(oriented, 480, 0.72);
+    let thumb = await canvasToBlob(oriented, 480, 0.72);
+    let tq = 0.72;
+    while (thumb.blob && thumb.blob.size > 200_000 && tq > 0.4) {
+      tq -= 0.1;
+      thumb = await canvasToBlob(oriented, 480, tq);
+    }
     if (!thumb.blob) throw new Error(`${file.name} 缩略图失败`);
     return {
       name: file.name,
