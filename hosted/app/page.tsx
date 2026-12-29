@@ -24,6 +24,8 @@ export default function Page() {
             <button className="nav-item" data-view="unknown"><span className="nav-ico">◌</span><span>日期未知</span><em id="cnt-unknown"></em></button>
           </nav>
           <div className="drawer-actions">
+            <button className="nav-item" id="btnDrawerDownloadAll"><span className="nav-ico">↓</span><span>下载全部照片</span></button>
+            <button className="nav-item" id="btnDrawerDownloadAlbum"><span className="nav-ico">↓</span><span>下载当前相册</span></button>
             <button className="nav-item" id="btnDrawerHistory"><span className="nav-ico">↶</span><span>操作记录</span></button>
             <button className="nav-item" id="btnDrawerSettings"><span className="nav-ico">⚙</span><span>设置</span></button>
           </div>
@@ -49,6 +51,8 @@ export default function Page() {
                 </select>
               </label>
               <button className="btn btn-primary" id="btnScan">上传照片</button>
+              <button className="btn btn-ghost" id="btnDownloadAll" title="打包下载全部照片">下载全部</button>
+              <button className="btn btn-ghost" id="btnDownloadAlbum" title="打包下载当前相册" disabled>下载相册</button>
               <button className="btn btn-ghost" id="btnHistory">操作记录</button>
               <button className="btn btn-ghost" id="btnSettings">设置</button>
               <button className="btn btn-icon" id="btnTheme" title="切换明暗主题">◐</button>

@@ -71,6 +71,7 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
   text-align: left; transition: background .15s, color .15s;
 }
 .nav-item:hover { background: var(--bg-hover); color: var(--text); }
+.nav-item:disabled { opacity: .45; cursor: not-allowed; }
 .nav-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .nav-ico { width: 18px; text-align: center; font-size: 15px; }
 .nav-item em { margin-left: auto; font-style: normal; font-size: 11px; color: var(--text-muted); }
@@ -367,7 +368,7 @@ button.lb-path:hover { text-decoration: underline; }
   .topbar-actions #btnTheme { flex: none; }
   .folder-filter { flex: 1 1 100%; min-width: 0; gap: 4px; }
   .folder-filter select { width: 100%; max-width: none; min-width: 0; padding: 8px 6px; font-size: 13px; }
-  #btnHistory, #btnSettings { display: none; }
+  #btnHistory, #btnSettings, #btnDownloadAll, #btnDownloadAlbum { display: none; }
   .content { padding: 12px; }
   .empty { margin: 8vh auto 0; padding: 28px 18px; }
   .empty-ico { font-size: 34px; }

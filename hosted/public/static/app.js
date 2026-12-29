@@ -91,6 +91,7 @@
       const who = state.viewer?.name ? `当前：${esc(state.viewer.name)}` : '需登录';
       privacy.innerHTML = `${who} · 照片存于云端` + (state.simulated ? '<div class="dev-note">本地预览为模拟登录，不是真实账号</div>' : '');
     }
+    syncDownloadButtons();
   }
 
   function renderOpHistory() {
@@ -583,10 +584,16 @@
       state.selectedDeletes.clear();
       bootstrap().catch(err => toast(err.message, true));
     };
-    $$('.nav-item').forEach(b => b.onclick = () => {
+    $$('.nav-item[data-view]').forEach(b => b.onclick = () => {
       state.view = b.dataset.view; state.selectedDeletes.clear(); setNavOpen(false); renderView();
     });
     $('#btnScan').onclick = () => $('#fileInput').click();
+    const startDownloadAll = () => { setNavOpen(false); downloadPhotos({ album: '' }); };
+    const startDownloadAlbum = () => { setNavOpen(false); downloadPhotos({ album: state.folder || '' }); };
+    $('#btnDownloadAll').onclick = startDownloadAll;
+    $('#btnDownloadAlbum').onclick = startDownloadAlbum;
+    $('#btnDrawerDownloadAll').onclick = startDownloadAll;
+    $('#btnDrawerDownloadAlbum').onclick = startDownloadAlbum;
     $('#fileInput').onchange = (e) => {
       const files = Array.from(e.target.files || []);
       e.target.value = '';
@@ -770,6 +777,148 @@
         }
       }
     });
+  }
+
+  function syncDownloadButtons() {
+    const hasAlbum = Boolean(state.folder);
+    const hasPhotos = (state.stats.total || 0) > 0;
+    ['#btnDownloadAll', '#btnDrawerDownloadAll'].forEach((sel) => {
+      const el = $(sel);
+      if (el) el.disabled = !hasPhotos;
+    });
+    ['#btnDownloadAlbum', '#btnDrawerDownloadAlbum'].forEach((sel) => {
+      const el = $(sel);
+      if (el) el.disabled = !hasAlbum || !hasPhotos;
+    });
+  }
+
+  const CRC_TABLE = (() => {
+    const table = new Uint32Array(256);
+    for (let n = 0; n < 256; n += 1) {
+      let c = n;
+      for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      table[n] = c >>> 0;
+    }
+    return table;
+  })();
+
+  function crc32(bytes) {
+    let c = 0xffffffff;
+    for (let i = 0; i < bytes.length; i += 1) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  function u16(n) { const b = new Uint8Array(2); new DataView(b.buffer).setUint16(0, n, true); return b; }
+  function u32(n) { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n >>> 0, true); return b; }
+
+  function encodeName(name) {
+    return new TextEncoder().encode(name);
+  }
+
+  function uniqueZipPath(used, dir, rawName) {
+    let base = String(rawName || 'photo.jpg').replace(/[\\/:*?"<>|]+/g, '_').replace(/^\.+/, '_') || 'photo.jpg';
+    if (!/\.(jpe?g|png|webp|gif|heic|heif)$/i.test(base)) base += '.jpg';
+    const folder = String(dir || '未分组').replace(/[\\/:*?"<>|]+/g, '_').replace(/^\.+/, '_') || '未分组';
+    let rel = folder + '/' + base;
+    let n = 1;
+    const dot = base.lastIndexOf('.');
+    while (used.has(rel.toLowerCase())) {
+      const next = `${base.slice(0, dot)}-${n}${base.slice(dot)}`;
+      rel = folder + '/' + next;
+      n += 1;
+    }
+    used.add(rel.toLowerCase());
+    return rel;
+  }
+
+  function buildZip(entries) {
+    const now = new Date();
+    const dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+    const dosDate = ((Math.max(now.getFullYear(), 1980) - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+    const locals = [];
+    const centrals = [];
+    let offset = 0;
+    for (const entry of entries) {
+      const nameBytes = encodeName(entry.name);
+      const data = entry.data;
+      const crc = crc32(data);
+      const gp = 0x0800;
+      const local = [
+        u32(0x04034b50), u16(20), u16(gp), u16(0), u16(dosTime), u16(dosDate),
+        u32(crc), u32(data.length), u32(data.length), u16(nameBytes.length), u16(0),
+        nameBytes, data,
+      ];
+      const localSize = 30 + nameBytes.length + data.length;
+      const central = [
+        u32(0x02014b50), u16(20), u16(20), u16(gp), u16(0), u16(dosTime), u16(dosDate),
+        u32(crc), u32(data.length), u32(data.length), u16(nameBytes.length), u16(0), u16(0),
+        u16(0), u16(0), u32(0), u32(offset), nameBytes,
+      ];
+      locals.push(...local);
+      centrals.push(...central);
+      offset += localSize;
+    }
+    const centralStart = offset;
+    let centralSize = 0;
+    for (const part of centrals) centralSize += part.length;
+    const eocd = [
+      u32(0x06054b50), u16(0), u16(0), u16(entries.length), u16(entries.length),
+      u32(centralSize), u32(centralStart), u16(0),
+    ];
+    const chunks = [...locals, ...centrals, ...eocd];
+    let total = 0;
+    for (const part of chunks) total += part.length;
+    const out = new Uint8Array(total);
+    let pos = 0;
+    for (const part of chunks) { out.set(part, pos); pos += part.length; }
+    return out;
+  }
+
+  async function downloadPhotos({ album }) {
+    if (state.polling) return toast('请等待当前上传或下载完成');
+    const scoped = Boolean(album);
+    if (scoped && !album) return toast('请先选择一个相册', true);
+    try {
+      const query = scoped ? '/api/photos?folder=' + encodeURIComponent(album) : '/api/photos';
+      const { photos } = await api(query);
+      if (!photos.length) return toast(scoped ? '当前相册没有照片' : '没有可下载的照片', true);
+      state.polling = true;
+      $('#scanBanner').classList.remove('hidden');
+      const used = new Set();
+      const entries = [];
+      for (let i = 0; i < photos.length; i += 1) {
+        const p = photos[i];
+        $('#scanFill').style.width = Math.round((i / photos.length) * 100) + '%';
+        $('#scanText').textContent = `正在打包 ${i + 1}/${photos.length}：${p.name || ''}`;
+        const res = await fetch(slide(p));
+        if (!res.ok) throw new Error(`下载失败：${p.name || p.path}`);
+        const buf = new Uint8Array(await res.arrayBuffer());
+        const dir = scoped ? album : (p.album || '未分组');
+        entries.push({ name: uniqueZipPath(used, dir, p.name), data: buf });
+      }
+      $('#scanText').textContent = '正在生成压缩包…';
+      const zip = buildZip(entries);
+      const blob = new Blob([zip], { type: 'application/zip' });
+      const stamp = new Date().toISOString().slice(0, 10);
+      const label = scoped ? album : '全部照片';
+      const fileName = `PhotoMoments-${label.replace(/[\\/:*?"<>|]+/g, '_')}-${stamp}.zip`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      $('#scanFill').style.width = '100%';
+      $('#scanText').textContent = `已开始下载 ${photos.length} 张`;
+      toast(`已打包 ${photos.length} 张`);
+    } catch (err) {
+      toast(err.message || String(err), true);
+    } finally {
+      state.polling = false;
+      setTimeout(() => $('#scanBanner').classList.add('hidden'), 1800);
+    }
   }
 
   /* ---------- 上传：客户端压缩 + EXIF ---------- */
