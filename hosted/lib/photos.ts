@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { classifyPhoto } from "./classify";
 import { sql } from "./db";
 import { recomputeGroups } from "./dedup";
+import { parseJpegExif } from "./exif";
 import { embedJpegExif } from "./exif-write";
 import { MAX_THUMB_BYTES, MAX_UPLOAD_BYTES, TOKEN_TTL_MS } from "./limits";
 
@@ -138,11 +139,16 @@ export async function getImage(owner: string, id: string, kind: "thumb" | "full"
   if (kind === "full") {
     const photo = await getPhoto(owner, id);
     if (photo) {
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      const current = parseJpegExif(copy.buffer);
       bytes = Buffer.from(
         embedJpegExif(bytes, {
-          takenAt: photo.ov_taken_at ?? photo.taken_at,
-          lat: photo.lat,
-          lon: photo.lon,
+          takenAt: photo.ov_taken_at ?? photo.taken_at ?? current.takenAt,
+          lat: photo.lat ?? current.lat,
+          lon: photo.lon ?? current.lon,
+          cameraMake: current.cameraMake,
+          orientation: current.orientation,
         }),
       );
     }
